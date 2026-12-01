@@ -20,11 +20,21 @@ type DesktopWindow struct {
 	Activate     func()
 	Center       func()
 	FitFrame     func(width, height int, center bool) bool
+	Minimized    func() bool
+	ReadFrame    func(refresh bool) SessionFrame
 	OnChange     func()
 	OnClosed     func(error)
 	PendingTheme *bool
 	Closing      bool
 	native       *module.Host
+}
+
+// SessionFrame borrows a session's RGBA framebuffer on the UI thread.
+// Pixels are valid until the session's next update.
+type SessionFrame struct {
+	Pixels        []byte
+	Width, Height int
+	Revision      uint64
 }
 
 // SessionKeyboard ties native keyboard capture to the remote image.
@@ -73,6 +83,7 @@ func (w *DesktopWindow) DidClose(err error) {
 	w.Activate = nil
 	w.Center = nil
 	w.FitFrame = nil
+	w.Minimized, w.ReadFrame = nil, nil
 	if w.OnClosed != nil {
 		w.OnClosed(err)
 	}

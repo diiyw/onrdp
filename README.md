@@ -4,7 +4,7 @@
 
 **Native remote desktop client · No Electron · No WebView**
 
-Manage **RDP remote desktops**, **RustDesk connections**, and **Android screen mirroring and control** in one app on Windows, macOS, and Linux. Onix renders the interface natively, and FreeRDP handles RDP connections.
+Manage **RDP and VNC remote desktops**, **RustDesk connections**, and **Android screen mirroring and control** in one app on Windows, macOS, and Linux. Onix renders the interface natively, and FreeRDP handles RDP connections.
 
 **[Download OnRDP](https://github.com/diiyw/onrdp/releases/latest)** · [Installation](#installation) · [Connection guide](#add-your-first-host)
 
@@ -34,7 +34,7 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 
 ## Add your first host
 
-1. In OnRDP, go to **All hosts**, click **Add host**, and select **RDP**, **RustDesk**, or **Android**.
+1. In OnRDP, go to **All hosts**, click **Add host**, and select **RDP**, **VNC**, **RustDesk**, or **Android**.
 2. Give the host a name and enter the connection details below. You can also assign it to a group.
 3. Click **Save**, then click the newly added host in the list to connect.
 
@@ -45,6 +45,13 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 3. Enter your Windows username and password. Fill in **Domain** if you use a domain account.
 
 RDP uses TLS and Network Level Authentication (NLA). OnRDP currently skips server certificate verification. Connect only to trusted hosts on trusted networks.
+
+### Connect with VNC
+
+1. In the **VNC** form, enter the server IP address or domain name and the TCP port (default `5900`).
+2. Enter the server's VNC password. Leave it blank if the server accepts unauthenticated VNC sessions.
+
+OnRDP supports RFB 3.3, 3.7, and 3.8, keyboard and mouse input, and Latin-1 clipboard text. Standard VNC password authentication uses the first eight bytes of the password. VNC session traffic is unencrypted.
 
 ### Connect with RustDesk
 

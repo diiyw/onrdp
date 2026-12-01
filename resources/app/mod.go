@@ -31,6 +31,8 @@ type Mod struct {
 	vault          *store.Vault
 	client         remoteClient
 	frame          *frameTexture
+	frameReady     bool
+	nextPreview    time.Time
 	root           module.HTMLNode
 	host           *module.Host
 	confirm        string
@@ -129,11 +131,6 @@ func (m *Mod) Install(c *module.Context) error {
 	m.applyTheme(m.vault.Settings().DarkTheme)
 	m.page = "hosts"
 	m.dirty = true
-	if m.sessionLauncher() {
-		m.settings()
-		m.renderLists()
-		return nil
-	}
 	m.frame = &frameTexture{}
 	if surface, ok := c.Content().Get[htmlui.Surface](c.Content().Root()); ok && surface.Images != nil {
 		// Reuse the project provider for every non-framebuffer source so the
@@ -143,6 +140,20 @@ func (m *Mod) Install(c *module.Context) error {
 		} else {
 			m.frame.previous = surface.Images.Provider
 			surface.Images.Provider = m.frame
+		}
+	}
+	if m.sessionLauncher() {
+		m.settings()
+		m.renderLists()
+		return nil
+	}
+	if m.sessionChild() {
+		m.window.ReadFrame = func(refresh bool) platform.SessionFrame {
+			if refresh {
+				m.host.Context.ActivateRender()
+				m.updateSessionFrame(c)
+			}
+			return m.sessionFrame()
 		}
 	}
 	if m.sessionChild() && m.window.Host.Protocol == store.Android {
@@ -213,14 +224,14 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	// throttle below deliberately does not gate the session flush: a dropped
 	// flush would leave the app idle with a stale picture.
 	if m.page == "rdp" {
-		if m.mirror != nil {
-			m.syncMirror()
-		} else {
-			m.syncSession(c)
+		if m.mirror == nil {
 			m.syncResolution()
-			m.flushFrame()
 		}
+		m.updateSessionFrame(c)
 		m.layoutToolbar()
+	}
+	if m.page == "sessions" {
+		m.updateSessionPreviews(c)
 	}
 
 	m.elapsed += tick.Delta
@@ -266,6 +277,9 @@ func (m *Mod) syncSession(c *module.Context) {
 		m.dirty = true
 	}
 	m.status = status
+	if status.State != rdpclient.StateConnected {
+		m.frameReady = false
+	}
 	m.publishSessionState(status.State)
 	line := m.statusText(status)
 	if line != m.statusLine {
@@ -274,7 +288,7 @@ func (m *Mod) syncSession(c *module.Context) {
 	}
 }
 
-// clipboardShared reports whether the RDP session needs clipboard forwarding.
+// clipboardShared reports whether the session needs clipboard forwarding by the app.
 // RustDesk syncs the system clipboard through its native core.
 func (m *Mod) clipboardShared() bool {
 	if m.client == nil || !m.vault.Settings().Clipboard {
@@ -320,6 +334,7 @@ func (m *Mod) route(page string) {
 		}
 	}
 	m.page = page
+	m.nextPreview = time.Time{}
 	m.focusHostName = page == "edit"
 	m.focusInput = page == "rdp"
 	for _, p := range []string{"hosts", "sessions", "settings", "edit", "rdp"} {
@@ -490,6 +505,9 @@ func (m *Mod) renderLists() {
 			meta = m.tr("未分组")
 		}
 		switch h.Protocol {
+		case store.VNC:
+			setNode(card, "host-address", h.Endpoint())
+			setNode(card, "host-detail", "VNC")
 		case store.RustDesk:
 			setNode(card, "host-address", h.Address)
 			setNode(card, "host-detail", "RustDesk")
@@ -550,6 +568,7 @@ func (m *Mod) renderLists() {
 	}
 
 	sessions := m.node("session-list")
+	m.pruneSessionPreviews()
 	sessions.Clear()
 	if m.sessionLauncher() {
 		m.hide("sessions-empty", len(m.sessionWindows) > 0)
@@ -562,11 +581,11 @@ func (m *Mod) renderLists() {
 			}
 			var card module.HTMLNode
 			if session.Host.Protocol == store.RustDesk {
-				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, "RustDesk", state)
+				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, "RustDesk", state, status)
 			} else if session.Host.Protocol == store.Android {
-				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, m.androidDecoder(session), state)
+				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, m.androidDecoder(session), state, status)
 			} else {
-				card = m.rdpSessionCard(session.ID, session.Host, state)
+				card = m.desktopSessionCard(session.ID, session.Host, state, status)
 			}
 			setID(card, "session-open", "session-window:"+session.ID)
 			sessions.Append(card)
@@ -581,18 +600,21 @@ func (m *Mod) renderLists() {
 		if state == "" {
 			state = m.tr("未连接")
 		}
-		card := m.rdpSessionCard(h.ID, h, state)
+		card := m.desktopSessionCard(h.ID, h, state, m.status.State)
 		setID(card, "session-open", "session:"+h.ID)
 		sessions.Append(card)
 	}
 }
 
-func (m *Mod) rdpSessionCard(id string, h store.Host, state string) module.HTMLNode {
+func (m *Mod) desktopSessionCard(id string, h store.Host, state string, status rdpclient.State) module.HTMLNode {
+	if h.Protocol == store.VNC {
+		return m.sessionCard(id, h.Name, h.Endpoint(), "VNC", state, status)
+	}
 	width, height := h.Resolution()
-	return m.sessionCard(id, h.Name, h.User+"@"+h.Endpoint(), fmt.Sprintf("RDP · %d × %d", width, height), state)
+	return m.sessionCard(id, h.Name, h.User+"@"+h.Endpoint(), fmt.Sprintf("RDP · %d × %d", width, height), state, status)
 }
 
-func (m *Mod) sessionCard(id, name, address, meta, state string) module.HTMLNode {
+func (m *Mod) sessionCard(id, name, address, meta, state string, status rdpclient.State) module.HTMLNode {
 	card := m.node("session-template").Clone()
 	card.SetAttribute("id", "session-"+id)
 	setNode(card, "session-name", name)
@@ -600,6 +622,15 @@ func (m *Mod) sessionCard(id, name, address, meta, state string) module.HTMLNode
 	setNode(card, "session-state", state)
 	setNode(card, "session-meta", meta)
 	setNode(card, "session-close", m.tr("断开"))
+	if status == rdpclient.StateConnected {
+		if dot, ok := card.FindByID("session-dot"); ok {
+			dot.SetAttribute("class", "status-dot live")
+		}
+	}
+	if image, ok := card.FindByID("session-image"); ok {
+		image.SetAttribute("id", "preview:"+id)
+		m.setPreviewImage(image, id)
+	}
 	setID(card, "session-close", "close:"+id)
 	return card
 }
@@ -643,7 +674,7 @@ func (m *Mod) connect(h store.Host) {
 	width, height := h.Resolution()
 	m.sessionQuality = rdpclient.Quality(h.Quality).Normalized()
 	width, height = m.sessionQuality.Resolution(width, height)
-	m.client.Connect(rdpclient.Config{
+	cfg := rdpclient.Config{
 		Host:      h.Address,
 		Port:      h.Port,
 		Username:  h.User,
@@ -655,7 +686,14 @@ func (m *Mod) connect(h store.Host) {
 		Clipboard: settings.Clipboard && (h.Protocol == store.RustDesk || h.Clipboard),
 		Reconnect: settings.Reconnect,
 		Console:   h.ConsoleMode,
-	})
+	}
+	if h.Protocol == store.VNC {
+		cfg.Protocol = rdpclient.ProtocolVNC
+		cfg.Width, cfg.Height = 0, 0
+		width, height = 0, 0
+	}
+	m.client.Connect(cfg)
+	m.frameReady = false
 	m.connected = true
 	m.statusLine = m.tr("正在连接…")
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting, Width: width, Height: height}
@@ -664,6 +702,15 @@ func (m *Mod) connect(h store.Host) {
 	m.hide("rdp-overlay", false)
 	m.text("rdp-overlay-text", m.tr("正在连接…"))
 	m.hide("rdp-overlay-retry", true)
+}
+
+func (m *Mod) updateSessionFrame(c *module.Context) {
+	if m.mirror != nil {
+		m.syncMirror()
+		return
+	}
+	m.syncSession(c)
+	m.flushFrame()
 }
 
 // flushFrame publishes pending remote pixels into the page texture. The upload
@@ -677,11 +724,19 @@ func (m *Mod) flushFrame() {
 	if width <= 0 || height <= 0 {
 		return
 	}
+	m.applySessionFrame(regions, width, height, generation)
+	if len(regions) > 0 {
+		m.dirty = true
+	}
+}
+
+func (m *Mod) applySessionFrame(regions []rdpclient.Region, width, height int, generation uint64) {
 	if m.frame.Apply(regions, width, height, generation) {
 		m.node("rdp-frame").SetAttribute("src", m.frame.Source())
 	}
 	if len(regions) > 0 {
-		m.dirty = true
+		m.frame.revision++
+		m.frameReady = true
 	}
 }
 
@@ -695,18 +750,24 @@ func (m *Mod) edit(c *module.Context, id string) {
 		}
 	}
 	m.draft = h
-	m.hide("host-protocol", id != "" || !m.sessionLauncher())
-	m.hide("protocol-rustdesk", !rustDeskSupported)
+	m.hide("host-protocol", id != "")
+	m.hide("protocol-rustdesk", !m.sessionLauncher() || !rustDeskSupported)
+	m.hide("protocol-android", !m.sessionLauncher())
 	quality := h.RustDeskQuality.Normalized()
 	m.fields = map[string]string{
 		"name": h.Name, "adb": "", "rustdesk-id": "", "rustdesk-password": "", "address": h.Address, "port": strconv.Itoa(h.Port),
 		"user": h.User, "domain": h.Domain, "group": h.Group, "password": h.Password,
+		"vnc-port": "5900", "vnc-password": "",
 		"width": strconv.Itoa(h.Width), "height": strconv.Itoa(h.Height),
 		"rustdesk-id-server": h.RustDeskNetwork.IDServer, "rustdesk-relay-server": h.RustDeskNetwork.RelayServer,
 		"rustdesk-key":           h.RustDeskNetwork.Key,
 		"rustdesk-image-quality": strconv.Itoa(quality.ImageQuality), "rustdesk-fps": strconv.Itoa(quality.FPS),
 	}
 	switch h.Protocol {
+	case store.VNC:
+		m.fields["vnc-port"] = strconv.Itoa(h.Port)
+		m.fields["vnc-password"] = h.Password
+		m.fields["password"] = ""
 	case store.RustDesk:
 		m.fields["rustdesk-id"] = h.Address
 		m.fields["rustdesk-password"] = h.Password
@@ -735,8 +796,10 @@ func (m *Mod) edit(c *module.Context, id string) {
 func (m *Mod) renderHostProtocol() {
 	android := m.draft.Protocol == store.Android
 	rustDesk := m.draft.Protocol == store.RustDesk
-	rdp := !android && !rustDesk
+	vnc := m.draft.Protocol == store.VNC
+	rdp := !android && !rustDesk && !vnc
 	m.choice("protocol-rdp", rdp)
+	m.choice("protocol-vnc", vnc)
 	m.choice("protocol-android", android)
 	m.choice("protocol-rustdesk", rustDesk)
 	m.hide("android-fields", !android)
@@ -745,6 +808,7 @@ func (m *Mod) renderHostProtocol() {
 	m.hide("rustdesk-network", !rustDesk)
 	m.hide("desktop-options", android)
 	m.hide("quality-help", !rdp)
+	m.hide("vnc-quality-help", !vnc)
 	m.hide("rustdesk-quality-help", !rustDesk)
 	displayTitle := "显示与共享"
 	if rustDesk {
@@ -753,7 +817,12 @@ func (m *Mod) renderHostProtocol() {
 	m.text("l10n-34", m.tr(displayTitle))
 	m.renderQuality()
 	m.renderRustDeskCopyButton()
-	for _, id := range []string{"rdp-address-fields", "rdp-credentials", "rdp-options"} {
+	m.hide("desktop-address-fields", !rdp && !vnc)
+	m.hide("rdp-port", !rdp)
+	m.hide("vnc-port", !vnc)
+	m.hide("vnc-credentials", !vnc)
+	m.hide("desktop-sharing", !rdp && !vnc)
+	for _, id := range []string{"rdp-credentials", "rdp-size-fields", "field-console", "l10n-38"} {
 		m.hide(id, !rdp)
 	}
 	m.choice("android-serial", !m.draft.Wireless)
@@ -800,6 +869,17 @@ func (m *Mod) save(c *module.Context) {
 	h.Name = strings.TrimSpace(m.fields["name"])
 	h.Group = strings.TrimSpace(m.fields["group"])
 	switch h.Protocol {
+	case store.VNC:
+		port, _ := strconv.Atoi(strings.TrimSpace(m.fields["vnc-port"]))
+		address := strings.TrimSpace(m.fields["address"])
+		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+			address = address[1 : len(address)-1]
+		}
+		h = store.Host{
+			ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.VNC, Favorite: h.Favorite,
+			Address: address, Port: port,
+			Password: m.fields["vnc-password"], Clipboard: h.Clipboard, Quality: h.Quality,
+		}
 	case store.RustDesk:
 		id, err := rustdesk.NormalizeID(m.fields["rustdesk-id"])
 		if err != nil {
@@ -859,6 +939,8 @@ func (m *Mod) clearSecrets(c *module.Context) {
 	m.value(c, "field-password", "")
 	m.fields["rustdesk-password"] = ""
 	m.value(c, "field-rustdesk-password", "")
+	m.fields["vnc-password"] = ""
+	m.value(c, "field-vnc-password", "")
 	m.draft = store.Host{}
 }
 
@@ -956,9 +1038,12 @@ func (m *Mod) renderSession() {
 		return
 	}
 	m.text("rdp-title", h.Name)
-	if h.Protocol == store.RustDesk || h.Protocol == store.Android {
+	switch h.Protocol {
+	case store.VNC:
+		m.text("rdp-address", h.Endpoint())
+	case store.RustDesk, store.Android:
 		m.text("rdp-address", h.Address)
-	} else {
+	default:
 		m.text("rdp-address", h.User+"@"+h.Endpoint())
 	}
 	fullscreenLabel := "全屏"
@@ -971,6 +1056,8 @@ func (m *Mod) renderSession() {
 	m.text("rdp-status", m.statusText(status))
 	if status.Width > 0 && status.Height > 0 {
 		m.text("rdp-size", fmt.Sprintf("%d × %d", status.Width, status.Height))
+	} else {
+		m.text("rdp-size", "")
 	}
 	m.hide("rdp-error", status.Error == nil)
 	if status.Error != nil {
@@ -1091,7 +1178,11 @@ func (m *Mod) desktopKey(code input.KeyCode, down bool) {
 		return
 	}
 	index := slices.Index(m.heldKeys, key)
-	if down && index < 0 {
+	if down && index >= 0 {
+		m.client.KeyDown(key, true)
+		return
+	}
+	if down {
 		if code == input.KeyV && m.window != nil && m.window.Keyboard.Active != nil {
 			left, _ := rdpclient.Scancode(input.KeyLeftControl)
 			right, _ := rdpclient.Scancode(input.KeyRightControl)
@@ -1100,8 +1191,8 @@ func (m *Mod) desktopKey(code input.KeyCode, down bool) {
 			}
 		}
 		m.heldKeys = append(m.heldKeys, key)
-		m.client.KeyDown(key)
-	} else if !down && index >= 0 {
+		m.client.KeyDown(key, false)
+	} else if index >= 0 {
 		m.heldKeys = slices.Delete(m.heldKeys, index, index+1)
 		m.client.KeyUp(key)
 	}
@@ -1431,7 +1522,11 @@ func (m *Mod) click(c *module.Context, id string) {
 				}
 			}
 		case "session":
-			m.openHost(value, false)
+			if m.selected == value && m.connected {
+				m.route("rdp")
+			} else {
+				m.openHost(value, true)
+			}
 			m.resetInput(c)
 		case "edit":
 			m.edit(c, value)
@@ -1460,17 +1555,20 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "nav-settings":
 		m.settings()
 		m.route("settings")
-	case "protocol-android", "protocol-rdp", "protocol-rustdesk":
-		if !m.sessionLauncher() {
-			return
-		}
-		m.draft.Protocol = ""
+	case "protocol-android", "protocol-rdp", "protocol-rustdesk", "protocol-vnc":
 		switch id {
+		case "protocol-rdp":
+			m.draft.Protocol = ""
+		case "protocol-vnc":
+			m.draft.Protocol = store.VNC
 		case "protocol-android":
+			if !m.sessionLauncher() {
+				return
+			}
 			m.draft.Protocol = store.Android
 			m.refreshAndroidDevices()
 		case "protocol-rustdesk":
-			if !rustDeskSupported {
+			if !m.sessionLauncher() || !rustDeskSupported {
 				return
 			}
 			m.draft.Protocol = store.RustDesk
@@ -1658,6 +1756,8 @@ func (m *Mod) disconnect() {
 		m.status = m.client.Status()
 	}
 	m.connected = false
+	m.frameReady = false
+	m.statusLine = m.statusText(m.status)
 	m.pressed = [3]bool{}
 	m.confirm = ""
 	m.hide("confirm-modal", true)
@@ -1732,6 +1832,9 @@ func (m *Mod) Destroy(c *module.Context) error {
 		m.client.Close()
 	}
 	if m.frame != nil {
+		if m.sessionChild() {
+			m.window.ReadFrame = nil
+		}
 		m.frame.Dispose()
 		if surface, ok := c.Content().Get[htmlui.Surface](c.Content().Root()); ok && surface.Images != nil {
 			if installed, ok := surface.Images.Provider.(*frameTexture); ok && installed == m.frame {

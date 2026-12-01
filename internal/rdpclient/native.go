@@ -205,15 +205,17 @@ func (s *nativeSession) enqueue(e inputEvent) error {
 	s.nativeMu.Unlock()
 	return nil
 }
-func (s *nativeSession) SendKeyboardExtended(code uint16, down, extended bool) error {
+func (s *nativeSession) SendKey(key Key, down, repeat bool) error {
 	var flags uint16
 	if !down {
 		flags |= 0x8000
+	} else if repeat {
+		flags |= 0x4000 // KBD_FLAGS_DOWN: the key was already down.
 	}
-	if extended {
+	if key.Extended {
 		flags |= 0x0100
 	}
-	return s.enqueue(inputEvent{kind: 1, flags: flags, code: code})
+	return s.enqueue(inputEvent{kind: 1, flags: flags, code: key.Scancode})
 }
 func (s *nativeSession) SendUnicode(code uint16, down bool) error {
 	var flags uint16
@@ -221,6 +223,24 @@ func (s *nativeSession) SendUnicode(code uint16, down bool) error {
 		flags = 0x8000
 	}
 	return s.enqueue(inputEvent{kind: 2, flags: flags, code: code})
+}
+
+func (s *nativeSession) SendText(text string) {
+	for _, r := range text {
+		switch r {
+		case '\r':
+			continue
+		case '\n':
+			enter := Key{Scancode: 0x1C}
+			_ = s.SendKey(enter, true, false)
+			_ = s.SendKey(enter, false, false)
+		default:
+			for _, unit := range utf16.Encode([]rune{r}) {
+				_ = s.SendUnicode(unit, true)
+				_ = s.SendUnicode(unit, false)
+			}
+		}
+	}
 }
 func (s *nativeSession) SendMouse(x, y int, flags uint16) error {
 	if flags == 0 {

@@ -316,12 +316,13 @@ func TestDirtyRectsClipToDesktop(t *testing.T) {
 	}
 }
 
-func (*memorySession) SendKeyboardExtended(uint16, bool, bool) error { return nil }
-func (*memorySession) SendUnicode(uint16, bool) error                { return nil }
-func (*memorySession) SendMouse(int, int, uint16) error              { return nil }
-func (*memorySession) SendMouseWheel(int, int, int, bool) error      { return nil }
-func (*memorySession) SetClipboard(string) error                     { return nil }
-func (*memorySession) ResizeDesktop(int, int)                        {}
+func (*memorySession) SendKey(Key, bool, bool) error            { return nil }
+func (*memorySession) run(Config)                               {}
+func (*memorySession) SendText(string)                          {}
+func (*memorySession) SendMouse(int, int, uint16) error         { return nil }
+func (*memorySession) SendMouseWheel(int, int, int, bool) error { return nil }
+func (*memorySession) SetClipboard(string) error                { return nil }
+func (*memorySession) ResizeDesktop(int, int)                   {}
 
 func TestClipboardRejectsRetiredSession(t *testing.T) {
 	c, old := newMemoryClient(2, 2)

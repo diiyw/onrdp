@@ -4,7 +4,7 @@
 
 **原生远程桌面客户端 · 无 Electron · 无 WebView**
 
-在 Windows、macOS 和 Linux 上集中管理 **RDP 远程桌面**、**RustDesk 连接**和 **Android 投屏与控制**。界面由 Onix 原生渲染，RDP 连接使用 FreeRDP。
+在 Windows、macOS 和 Linux 上集中管理 **RDP 和 VNC 远程桌面**、**RustDesk 连接**和 **Android 投屏与控制**。界面由 Onix 原生渲染，RDP 连接使用 FreeRDP。
 
 **[下载 OnRDP](https://github.com/diiyw/onrdp/releases/latest)** · [安装说明](#安装) · [连接指南](#添加第一台主机)
 
@@ -34,7 +34,7 @@ sudo apt install ./onrdp-linux-amd64.deb
 
 ## 添加第一台主机
 
-1. 打开 OnRDP，在「全部主机」点击「添加主机」，选择 **RDP**、**RustDesk** 或 **Android**。
+1. 打开 OnRDP，在「全部主机」点击「添加主机」，选择 **RDP**、**VNC**、**RustDesk** 或 **Android**。
 2. 填写一个便于识别的名称，再按下方对应的连接方式填写信息。分组可选。
 3. 点击「保存」，回到主机列表，点击刚保存的主机打开连接。
 
@@ -45,6 +45,13 @@ sudo apt install ./onrdp-linux-amd64.deb
 3. 填写 Windows 用户名和登录密码。使用域账号时同时填写「域」。
 
 RDP 使用 TLS 和网络级身份验证（NLA）。当前 OnRDP 会跳过服务端证书验证，请仅在受信任的网络中连接受信任的主机。
+
+### VNC 连接远程桌面
+
+1. 在 **VNC** 表单中填写服务端的 IP 地址或域名及 TCP 端口（默认为 `5900`）。
+2. 填写服务端设置的 VNC 密码。如果服务端允许无认证连接，密码可留空。
+
+支持 RFB 3.3、3.7 和 3.8，以及键鼠控制和 Latin-1 剪贴板文本。标准 VNC 密码认证使用密码的前 8 个字节。VNC 会话流量以明文传输。
 
 ### RustDesk 连接远程设备
 

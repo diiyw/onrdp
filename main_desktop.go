@@ -45,6 +45,7 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 		}
 		if w.Host.ID != "" {
 			w.Activate = func() { activateWindow(app.Context) }
+			w.Minimized = func() bool { return windowMinimized(app.Context) }
 		}
 		if w.Keyboard.Ready != nil {
 			focused, pointer, grab := nativeKeyboard(app.Context)

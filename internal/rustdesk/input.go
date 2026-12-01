@@ -46,16 +46,16 @@ func (c *Client) queue(input inputOperation) {
 	s.signalWorker()
 }
 
-func (c *Client) KeyDown(key rdpclient.Key) { c.sendKey(key, true) }
-func (c *Client) KeyUp(key rdpclient.Key)   { c.sendKey(key, false) }
+func (c *Client) KeyDown(key rdpclient.Key, repeat bool) { c.sendKey(key, true, repeat) }
+func (c *Client) KeyUp(key rdpclient.Key)                { c.sendKey(key, false, false) }
 
-func (c *Client) sendKey(key rdpclient.Key, down bool) {
+func (c *Client) sendKey(key rdpclient.Key, down, repeat bool) {
 	c.queue(func(core *core, s *session, port int64, id *wireBytes) {
-		s.sendKey(core, port, id, key, down)
+		s.sendKey(core, port, id, key, down, repeat)
 	})
 }
 
-func (s *session) sendKey(c *core, port int64, id *wireBytes, key rdpclient.Key, down bool) {
+func (s *session) sendKey(c *core, port int64, id *wireBytes, key rdpclient.Key, down, repeat bool) {
 	usage := keyboardUsage(key)
 	mods := s.heldModifiers
 	if usage >= 0xe0 && usage <= 0xe7 {
@@ -67,7 +67,7 @@ func (s *session) sendKey(c *core, port int64, id *wireBytes, key rdpclient.Key,
 		}
 	}
 	if s.mappedKeyboard && usage != 0 {
-		if down {
+		if down && !repeat {
 			switch usage {
 			case 0x39: // Caps Lock
 				s.keyboardLocks ^= 1 << 1
@@ -98,7 +98,7 @@ func (c *Client) SendSequence(keys []rdpclient.Key) {
 		return
 	}
 	for _, key := range keys {
-		c.KeyDown(key)
+		c.KeyDown(key, false)
 	}
 	for i := len(keys) - 1; i >= 0; i-- {
 		c.KeyUp(keys[i])

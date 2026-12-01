@@ -64,11 +64,11 @@ func TestNativeRustDeskFramebuffer(t *testing.T) {
 				client.MouseMove(150, 100)
 				client.MouseButton(0, true, 150, 100)
 				client.MouseButton(0, false, 150, 100)
-				client.KeyDown(rdpclient.Key{Scancode: 0x18})
+				client.KeyDown(rdpclient.Key{Scancode: 0x18}, false)
 				client.KeyUp(rdpclient.Key{Scancode: 0x18})
 				client.SendText("nrdp")
 				leftShift := rdpclient.Key{Scancode: 0x2a}
-				client.KeyDown(leftShift)
+				client.KeyDown(leftShift, false)
 				client.MouseButton(0, true, 150, 100)
 				client.MouseButton(0, false, 150, 100)
 				client.SendSequence([]rdpclient.Key{{Scancode: 0x03}})

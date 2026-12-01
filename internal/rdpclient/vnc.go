@@ -1,0 +1,218 @@
+package rdpclient
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"image"
+	"io"
+	"net"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const vncTimeout = 10 * time.Second
+
+type vncSession struct {
+	owner  *Client
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	inputMu sync.Mutex
+	active  *vncConnection
+
+	// The receive worker owns writes. Flush reads under the owner's paintMu.
+	frame *image.RGBA
+}
+
+type vncConnection struct {
+	net.Conn
+	reader      *bufio.Reader
+	writeMu     sync.Mutex
+	outgoing    chan []byte
+	clipboard   bool
+	pixelFormat vncPixelFormat
+
+	// Input state is guarded by the session's inputMu and reset on reconnect.
+	keys     map[Key]uint32
+	capsLock bool
+	buttons  byte
+}
+
+func newVNCSession(owner *Client) *vncSession {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &vncSession{owner: owner, ctx: ctx, cancel: cancel}
+}
+
+func (s *vncSession) Close() error {
+	s.cancel()
+	return nil
+}
+
+func (s *vncSession) run(cfg Config) {
+	defer s.cancel()
+	if cfg.Port == 0 {
+		cfg.Port = 5900
+	}
+	delay := time.Second
+	everConnected := false
+	for s.ctx.Err() == nil {
+		connected, err := s.attempt(cfg)
+		everConnected = everConnected || connected
+		var networkError net.Error
+		retryable := errors.As(err, &networkError) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+
+		c := s.owner
+		c.mu.Lock()
+		if c.rdp != s || c.closed {
+			c.mu.Unlock()
+			return
+		}
+		retry := cfg.Reconnect && everConnected && retryable
+		c.err = err
+		c.pending, c.hasPending = "", false
+		if retry {
+			c.state = StateConnecting
+		} else {
+			c.state = StateClosed
+			c.rdp = nil
+		}
+		c.mu.Unlock()
+		c.notify()
+		if !retry {
+			return
+		}
+
+		if connected {
+			delay = time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, 30*time.Second)
+	}
+}
+
+func (s *vncSession) attempt(cfg Config) (bool, error) {
+	dialer := net.Dialer{Timeout: vncTimeout}
+	socket, err := dialer.DialContext(s.ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
+	if err != nil {
+		return false, err
+	}
+	stop := context.AfterFunc(s.ctx, func() { _ = socket.Close() })
+	defer stop()
+	defer socket.Close()
+	conn := &vncConnection{
+		Conn: socket, reader: bufio.NewReaderSize(socket, 32*1024),
+		outgoing: make(chan []byte, 256), keys: make(map[Key]uint32), clipboard: cfg.Clipboard,
+		pixelFormat: vncFormatForQuality(cfg.Quality),
+	}
+	if err := socket.SetDeadline(time.Now().Add(vncTimeout)); err != nil {
+		return false, err
+	}
+	width, height, err := conn.initialize(cfg.Password)
+	if err != nil {
+		return false, err
+	}
+	if err := conn.requestUpdate(width, height, false); err != nil {
+		return false, err
+	}
+	if err := socket.SetDeadline(time.Time{}); err != nil {
+		return false, err
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for message := range conn.outgoing {
+			if err := conn.writeMessage(message); err != nil {
+				_ = socket.Close()
+				return
+			}
+		}
+	}()
+	s.inputMu.Lock()
+	s.active = conn
+	s.inputMu.Unlock()
+	defer func() {
+		s.inputMu.Lock()
+		s.active = nil
+		close(conn.outgoing)
+		s.inputMu.Unlock()
+		_ = socket.Close()
+		<-done
+	}()
+	s.resizeFrame(width, height)
+	return true, s.receive(conn)
+}
+
+func (c *vncConnection) writeMessage(message []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := c.SetWriteDeadline(time.Now().Add(vncTimeout)); err != nil {
+		return err
+	}
+	_, err := c.Write(message)
+	return err
+}
+
+// enqueue is called with inputMu held. Disconnect on overflow so a lost
+// release cannot leave a key or button held on the server.
+func (c *vncConnection) enqueue(message []byte) {
+	select {
+	case c.outgoing <- message:
+	default:
+		_ = c.Close()
+	}
+}
+
+func (s *vncSession) resizeFrame(width, height int) {
+	c := s.owner
+	frame := image.NewRGBA(image.Rect(0, 0, width, height))
+	c.paintMu.Lock()
+	s.frame = frame
+	c.mu.Lock()
+	if c.rdp == s && !c.closed {
+		c.width, c.height = width, height
+		c.generation++
+		c.full = true
+		c.dirty = c.dirty[:0]
+		c.state, c.err = StateConnected, nil
+	}
+	c.mu.Unlock()
+	c.paintMu.Unlock()
+	c.notify()
+}
+
+func (s *vncSession) changed(rect Rect) {
+	c := s.owner
+	c.mu.Lock()
+	if c.rdp == s && !c.closed {
+		c.addDirtyLocked(rect)
+	}
+	c.mu.Unlock()
+}
+
+func (s *vncSession) FramebufferDims() (int, int) {
+	return s.frame.Rect.Dx(), s.frame.Rect.Dy()
+}
+
+func (s *vncSession) FramebufferRegion(dst []byte, x, y, width, height int) bool {
+	rect := image.Rect(x, y, x+width, y+height)
+	if rect.Empty() || !rect.In(s.frame.Rect) || len(dst) < width*height*4 {
+		return false
+	}
+	for row := range height {
+		src := s.frame.PixOffset(x, y+row)
+		copy(dst[row*width*4:(row+1)*width*4], s.frame.Pix[src:src+width*4])
+	}
+	return true
+}
+
+// VNC sessions follow the server's desktop size. The local surface scales it.
+func (*vncSession) ResizeDesktop(int, int) {}

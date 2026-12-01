@@ -13,8 +13,10 @@ func TestNativeInputQueuePreservesTransitions(t *testing.T) {
 	s.SendMouse(3, 4, 0)
 	s.SendMouse(3, 4, pduButton1|pduDown)
 	s.SendMouse(5, 6, 0)
-	s.SendKeyboardExtended(0x4b, true, true)
-	s.SendKeyboardExtended(0x4b, false, true)
+	left := Key{Scancode: 0x4b, Extended: true}
+	s.SendKey(left, true, false)
+	s.SendKey(left, true, true)
+	s.SendKey(left, false, false)
 	s.SendUnicode(0x4e2d, true)
 	s.SendMouseWheel(5, 6, -3, false)
 	s.SendMouseWheel(5, 6, 1, true)
@@ -23,6 +25,7 @@ func TestNativeInputQueuePreservesTransitions(t *testing.T) {
 		{kind: 3, flags: pduButton1 | pduDown, x: 3, y: 4},
 		{kind: 3, flags: 0x0800, x: 5, y: 6},
 		{kind: 1, flags: 0x0100, code: 0x4b},
+		{kind: 1, flags: 0x4100, code: 0x4b},
 		{kind: 1, flags: 0x8100, code: 0x4b},
 		{kind: 2, code: 0x4e2d},
 		{kind: 3, flags: 0x0310, x: 5, y: 6},

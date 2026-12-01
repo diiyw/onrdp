@@ -8,7 +8,7 @@ type remoteClient interface {
 	Status() rdpclient.Snapshot
 	Flush() ([]rdpclient.Region, int, int, uint64)
 	Close()
-	KeyDown(rdpclient.Key)
+	KeyDown(key rdpclient.Key, repeat bool)
 	KeyUp(rdpclient.Key)
 	SendSequence([]rdpclient.Key)
 	SendText(string)

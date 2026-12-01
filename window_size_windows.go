@@ -9,6 +9,7 @@ static void activateWin(HWND window) {
 	if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
 	SetForegroundWindow(window);
 }
+static bool windowMinimizedWin(HWND window) { return IsIconic(window) != 0; }
 
 static int placeWindowWin(HWND window, int width, int height, bool center) {
 	RECT frame, client;
@@ -44,6 +45,10 @@ import (
 
 func activateWindow(ctx *window.Context) {
 	C.activateWin((C.HWND)(unsafe.Pointer(ctx.NativeHandle())))
+}
+
+func windowMinimized(ctx *window.Context) bool {
+	return bool(C.windowMinimizedWin((C.HWND)(unsafe.Pointer(ctx.NativeHandle()))))
 }
 
 func placeWindow(ctx *window.Context, width, height int, center bool) bool {

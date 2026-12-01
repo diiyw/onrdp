@@ -1,9 +1,6 @@
 package rdpclient
 
-import (
-	"sync"
-	"unicode/utf16"
-)
+import "sync"
 
 // State is the lifecycle position of one connection. It is intentionally
 // coarser than the protocol's own states: the UI only distinguishes these.
@@ -16,9 +13,18 @@ const (
 	StateClosed
 )
 
+// Protocol selects the transport used by Client.
+type Protocol uint8
+
+const (
+	ProtocolRDP Protocol = iota
+	ProtocolVNC
+)
+
 // Config is everything a connection needs. Reconnect retains credentials until
 // the session closes; the vault keeps the durable copy.
 type Config struct {
+	Protocol  Protocol
 	Host      string
 	Username  string
 	Password  string
@@ -56,9 +62,8 @@ type Snapshot struct {
 	State      State
 }
 
-// Client owns one RDP session. Protocol callbacks arrive on the library's
-// receive goroutine; everything they touch is mutex-guarded, and the loop
-// thread learns about changes through wake and the dirty list.
+// Client owns one RDP or VNC session. Protocol workers publish state and
+// framebuffer changes through wake and the dirty list.
 type Client struct {
 	wake       func()
 	rdp        session
@@ -80,14 +85,14 @@ type Client struct {
 	hasPending bool
 }
 
-// session is the protocol surface used by the UI. Implementations serialize
-// input on the protocol worker and lend framebuffer pixels through copying reads.
+// session serializes input and copies framebuffer pixels while paintMu is held.
 type session interface {
+	run(Config)
 	FramebufferDims() (int, int)
 	FramebufferRegion([]byte, int, int, int, int) bool
 	Close() error
-	SendKeyboardExtended(uint16, bool, bool) error
-	SendUnicode(uint16, bool) error
+	SendKey(key Key, down, repeat bool) error
+	SendText(string)
 	SendMouse(int, int, uint16) error
 	SendMouseWheel(int, int, int, bool) error
 	SetClipboard(string) error
@@ -145,7 +150,14 @@ func (c *Client) Connect(cfg Config) {
 	c.closed = false
 	c.dirty = c.dirty[:0]
 	c.full = true
-	s := newNativeSession(c)
+	c.pending, c.hasPending = "", false
+	var s session
+	if cfg.Protocol == ProtocolVNC {
+		c.width, c.height = 0, 0
+		s = newVNCSession(c)
+	} else {
+		s = newNativeSession(c)
+	}
 	c.rdp = s
 	c.mu.Unlock()
 	go s.run(cfg)
@@ -378,52 +390,37 @@ func (c *Client) Generation() uint64 {
 
 // KeyDown and KeyUp send one physical scancode, including the E0 prefix that
 // navigation and right-hand modifier keys require.
-func (c *Client) KeyDown(key Key) { c.sendKey(key, true) }
-func (c *Client) KeyUp(key Key)   { c.sendKey(key, false) }
+func (c *Client) KeyDown(key Key, repeat bool) { c.sendKey(key, true, repeat) }
+func (c *Client) KeyUp(key Key)                { c.sendKey(key, false, false) }
 
-func (c *Client) sendKey(key Key, pressed bool) {
+func (c *Client) sendKey(key Key, down, repeat bool) {
 	c.mu.Lock()
 	client := c.rdp
 	c.mu.Unlock()
 	if client == nil {
 		return
 	}
-	_ = client.SendKeyboardExtended(key.Scancode, pressed, key.Extended)
+	_ = client.SendKey(key, down, repeat)
 }
 
 // SendSequence presses every key in order and releases them in reverse, so
 // modifier chords such as Ctrl+Alt+Del stay well formed.
 func (c *Client) SendSequence(keys []Key) {
 	for _, key := range keys {
-		c.KeyDown(key)
+		c.KeyDown(key, false)
 	}
 	for i := len(keys) - 1; i >= 0; i-- {
 		c.KeyUp(keys[i])
 	}
 }
 
-// SendText types a string through Unicode input events. This is how characters
-// with no set-1 scancode, including CJK, reach the remote desktop.
+// SendText types characters that have no set-1 scancode, including CJK.
 func (c *Client) SendText(text string) {
 	c.mu.Lock()
 	client := c.rdp
 	c.mu.Unlock()
-	if client == nil {
-		return
-	}
-	for _, r := range text {
-		if r == '\r' {
-			continue
-		}
-		if r == '\n' {
-			_ = client.SendKeyboardExtended(0x1C, true, false)
-			_ = client.SendKeyboardExtended(0x1C, false, false)
-			continue
-		}
-		for _, unit := range utf16.Encode([]rune{r}) {
-			_ = client.SendUnicode(unit, true)
-			_ = client.SendUnicode(unit, false)
-		}
+	if client != nil {
+		client.SendText(text)
 	}
 }
 

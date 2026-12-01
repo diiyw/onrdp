@@ -16,8 +16,9 @@ import (
 )
 
 type keyTransition struct {
-	key  rdpclient.Key
-	down bool
+	key    rdpclient.Key
+	down   bool
+	repeat bool
 }
 
 type recordingKeyboard struct {
@@ -52,12 +53,36 @@ func (*recordingKeyboard) Status() rdpclient.Snapshot {
 	return rdpclient.Snapshot{State: rdpclient.StateConnected}
 }
 
-func (r *recordingKeyboard) KeyDown(key rdpclient.Key) {
-	r.events = append(r.events, keyTransition{key, true})
+func (r *recordingKeyboard) KeyDown(key rdpclient.Key, repeat bool) {
+	r.events = append(r.events, keyTransition{key: key, down: true, repeat: repeat})
 }
 
 func (r *recordingKeyboard) KeyUp(key rdpclient.Key) {
-	r.events = append(r.events, keyTransition{key, false})
+	r.events = append(r.events, keyTransition{key: key})
+}
+
+func TestDesktopKeyRepeat(t *testing.T) {
+	keyboard := &recordingKeyboard{}
+	m := &Mod{client: keyboard}
+	key := input.KeyBackspace
+	scan, _ := rdpclient.Scancode(key)
+	for _, release := range []func(){func() { m.desktopKey(key, false) }, m.releaseDesktopInput} {
+		keyboard.events = nil
+		m.desktopKey(key, true)
+		m.desktopKey(key, true)
+		m.desktopKey(key, true)
+		release()
+		m.desktopKey(key, false)
+		want := []keyTransition{
+			{key: scan, down: true},
+			{key: scan, down: true, repeat: true},
+			{key: scan, down: true, repeat: true},
+			{key: scan},
+		}
+		if !slices.Equal(keyboard.events, want) {
+			t.Fatalf("remote key events = %v, want %v", keyboard.events, want)
+		}
+	}
 }
 
 func TestSessionForwardsFullscreenKeys(t *testing.T) {
@@ -99,7 +124,7 @@ func TestSessionForwardsFullscreenKeys(t *testing.T) {
 		state.ReleaseKey(input.KeyF11)
 		frame()
 		esc, f11 := rdpclient.Key{Scancode: 0x01}, rdpclient.Key{Scancode: 0x57}
-		want := []keyTransition{{esc, true}, {esc, false}, {f11, true}, {f11, false}}
+		want := []keyTransition{{key: esc, down: true}, {key: esc}, {key: f11, down: true}, {key: f11}}
 		if !slices.Equal(keyboard.events, want) || mod.fullscreen != fullscreen {
 			t.Fatalf("fullscreen=%t: remote keys %v, local fullscreen %t", fullscreen, keyboard.events, mod.fullscreen)
 		}
@@ -191,7 +216,7 @@ func TestRemoteInputStopsAtToolbarAndFrameEdges(t *testing.T) {
 		moveAndScroll()
 		key, _ := rdpclient.Scancode(input.KeyLeftAlt)
 		shift, two := rdpclient.Key{Scancode: 0x2a}, rdpclient.Key{Scancode: 0x03}
-		if !slices.Equal(client.events, []keyTransition{{shift, true}, {two, true}, {two, false}, {shift, false}, {key, true}, {key, false}}) ||
+		if !slices.Equal(client.events, []keyTransition{{key: shift, down: true}, {key: two, down: true}, {key: two}, {key: shift}, {key: key, down: true}, {key: key}}) ||
 			!slices.Equal(client.buttons, []mouseTransition{{0, true}, {1, true}, {0, false}, {1, false}}) ||
 			client.moves != 1 || client.wheel != 1 ||
 			c.Content().FocusedControl() == control {

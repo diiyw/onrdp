@@ -66,7 +66,6 @@ func (m *Mod) renderToolbar() {
 	m.node("rdp-toolbar-toggle-icon").SetAttribute("src", "icons/toolbar-"+icon+".svg")
 	m.hide("rdp-tools", m.toolbar.collapsed)
 	showScreens := m.mirror != nil && m.mirror.picker && !m.toolbar.collapsed
-	m.hide("android-back", m.mirror == nil)
 	m.hide("screens-toggle", m.mirror == nil)
 	m.hide("screens-panel", !showScreens)
 	m.node("screens-toggle").SetAttribute("aria-expanded", strconv.FormatBool(showScreens))

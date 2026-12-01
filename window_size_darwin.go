@@ -39,6 +39,9 @@ func activateWindow(ctx *window.Context) {
 	C.activateMac(C.uintptr_t(ctx.NativeHandle()))
 }
 
+// Onix continues to update minimized windows on macOS.
+func windowMinimized(*window.Context) bool { return false }
+
 func placeWindow(ctx *window.Context, width, height int, center bool) bool {
 	return C.placeWindowMac(C.uintptr_t(ctx.NativeHandle()), C.int(width), C.int(height), C.bool(center)) != 0
 }

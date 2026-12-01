@@ -103,6 +103,8 @@ func (m *Mod) setLanguage(code string) {
 // textBindings lists the static text targets. Leaf nodes only: controls and
 // icons keep their structure so their own attributes stay intact.
 var textBindings = []struct{ id, attribute, key string }{
+	{"vnc-port-label", "", "端口"},
+	{"vnc-password-label", "", "VNC 密码（可选）"},
 	{"rustdesk-id-label", "", "RustDesk 设备 ID 或 IP 地址"},
 	{"rustdesk-password-label", "", "RustDesk 密码（可选）"},
 	{"rustdesk-help", "", "IP 直连需在远端启用 RustDesk 的直连功能。"},
@@ -131,11 +133,7 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"hosts-col-name", "", "名称"},
 	{"hosts-col-address", "", "主机地址"},
 	{"hosts-col-actions", "", "操作"},
-	{"sessions-col-name", "", "名称"},
-	{"sessions-col-address", "", "主机地址"},
-	{"sessions-col-actions", "", "操作"},
 	{"hosts-col-group", "", "分组"},
-	{"sessions-col-state", "", "状态"},
 	{"nav-hosts", "title", "全部主机"},
 	{"nav-sessions", "title", "会话"},
 	{"nav-settings", "title", "设置"},
@@ -199,6 +197,7 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"quality-high", "", "高清"},
 	{"quality-custom", "", "自定义"},
 	{"quality-help", "", "流畅：窗口最高 1280 × 720、16 位色；均衡：窗口最高 1920 × 1080、32 位色；高清：原始分辨率。全屏均适配显示器实际像素，前两档减少桌面特效。保存后重新连接生效。"},
+	{"vnc-quality-help", "", "流畅使用 8 位色，均衡使用 16 位色，高清使用 24 位色。桌面分辨率由 VNC 服务端决定。保存后重新连接生效。"},
 	{"rustdesk-quality-help", "", "保存后开启新会话生效。RustDesk 公共中继会限制自定义画质和帧率。"},
 	{"rustdesk-image-quality-label", "", "码率比例（10–2000%）"},
 	{"rustdesk-fps-label", "", "目标帧率（5–120 FPS）"},

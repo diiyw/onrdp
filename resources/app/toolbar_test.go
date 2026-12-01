@@ -73,12 +73,23 @@ func TestAndroidToolbarFitsVisibleButtons(t *testing.T) {
 				t.Fatal("toolbar still contains the exit app button")
 			}
 			for _, state := range []struct{ keys, info, collapsed bool }{
-				{}, {keys: true}, {info: true}, {collapsed: true}, {},
+				{}, {keys: true}, {info: true}, {keys: true, collapsed: true}, {},
 			} {
 				mod.toolbar.keys, mod.toolbar.info, mod.toolbar.collapsed = state.keys, state.info, state.collapsed
 				mod.renderToolbar()
 				if err := context.Content().SyncHTML(); err != nil {
 					t.Fatal(err)
+				}
+				showKeys := state.keys && !state.collapsed
+				if visible(mod.node("android-back")) != showKeys {
+					t.Fatalf("%+v: Android Back visibility does not match the Android buttons panel", state)
+				}
+				if showKeys {
+					back, _ := mod.node("android-back").Bounds()
+					home, _ := mod.node("android-key:home").Bounds()
+					if back.Y != home.Y || back.X+back.Width > home.X {
+						t.Fatalf("Android Back should appear before Home in the same row: Back %+v, Home %+v", back, home)
+					}
 				}
 				first, _ := mod.node("rdp-drag").Bounds()
 				last, _ := mod.node("rdp-close").Bounds()

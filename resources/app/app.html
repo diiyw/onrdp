@@ -108,6 +108,32 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
 .empty p{white-space:pre-line;margin-bottom:16px}
 .session-intro{display:flex;align-items:center;min-height:25px;padding:2px 14px;border-top:1px solid #d9dade;font-size:12px}
 :where([data-theme="dark"]) .session-intro{border-top-color:#3c3c42}
+.session-grid{display:grid;grid-template-columns:1fr;align-content:start;gap:14px;padding:14px;flex-shrink:0}
+.session-grid:empty{padding:0}
+/* Onix uses the card's explicit height to size implicit grid rows. */
+.session-card{min-width:0;height:219px;border:1px solid #cbccd2;border-radius:6px;background:#f9f9fa;overflow:hidden}
+.session-card:hover,.session-card:focus-within{border-color:#8199e5}
+.session-open{display:flex;flex-direction:column;align-items:stretch;gap:0;width:100%;padding:0;border:0;border-radius:0;background:transparent;text-align:left}
+.session-preview{position:relative;display:flex;align-items:center;justify-content:center;height:150px;background:#1d2028}
+.session-preview .session-icon{width:28px;height:28px;opacity:.55}
+.session-preview .session-image{position:absolute;left:0;top:0;width:100%;height:100%;background:#111318;object-fit:contain}
+.session-copy,.session-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px}
+.session-copy{min-height:33px}
+.session-name,.session-address,.session-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.session-name{font-weight:600}
+.session-address,.session-meta,.session-state{color:#565b68;font-size:12px}
+.session-footer{min-height:34px;border-top:1px solid #d9dade}
+.session-details{display:flex;align-items:center;gap:7px;min-width:0}
+.session-state{flex-shrink:0}
+.session-close{flex-shrink:0;min-height:24px;padding:0 5px;border:0;font-size:12px}
+:where([data-theme="dark"]) .session-card{background:#28282d;border-color:#49494f}
+:where([data-theme="dark"]) .session-card:hover,:where([data-theme="dark"]) .session-card:focus-within{border-color:#8199e5}
+:where([data-theme="dark"]) .session-address,:where([data-theme="dark"]) .session-meta,:where([data-theme="dark"]) .session-state{color:#acacb6}
+:where([data-theme="dark"]) .session-footer{border-top-color:#3c3c42}
+@media(min-width:620px){.session-grid{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:920px){.session-grid{grid-template-columns:repeat(3,1fr)}}
+@media(min-width:1200px){.session-grid{grid-template-columns:repeat(4,1fr)}}
+@media(min-width:1520px){.session-grid{grid-template-columns:repeat(5,1fr)}}
 
 .page-scroll,.form-content{padding:22px 24px}
 .settings-layout,.form-columns{display:flex;align-items:flex-start;gap:28px;max-width:1100px}
@@ -322,7 +348,6 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
  .record-row .record-main{flex-direction:column;align-items:flex-start;gap:2px;padding:4px 0}
  .record-row .record-name,.record-row .record-extra,.record-row .record-address,.record-row .record-display{flex:none;max-width:100%}
  .record-row .record-display,.record-row .record-extra{font-size:11px}
- #sessions-page .column-head{display:none}
 }
 </style></head>
 <body><main id="shell" class="shell" data-theme="light">
@@ -349,8 +374,7 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
 <section id="sessions-page" class="page" hidden>
  <div class="heading"><h1 id="l10n-4">会话</h1><button id="close-all" class="danger">全部断开</button></div>
  <div class="list-pane">
- <div class="column-head"><div class="record-main"><span class="record-name" id="sessions-col-name">名称</span><span class="record-address" id="sessions-col-address">主机地址</span><span class="record-extra" id="sessions-col-state">状态</span></div><span class="row-actions" id="sessions-col-actions">操作</span></div>
- <div class="list-scroll"><div id="session-list"></div><div id="sessions-empty" class="empty"><div class="empty-art"><img class="empty-icon" src="icons/desktop.svg" alt=""></div><h2 id="l10n-5">还没有会话</h2><p id="l10n-6">选择一台主机，打开远程桌面。
+ <div class="list-scroll"><div id="session-list" class="session-grid"></div><div id="sessions-empty" class="empty"><div class="empty-art"><img class="empty-icon" src="icons/desktop.svg" alt=""></div><h2 id="l10n-5">还没有会话</h2><p id="l10n-6">选择一台主机，打开远程桌面。
 切换页面时，会话会继续保留。</p><button id="go-hosts" class="primary">选择主机</button></div>
  </div></div>
 <p id="session-summary" class="session-intro">连接过的桌面会显示在这里</p>
@@ -373,11 +397,12 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
 <section id="edit-page" class="page" hidden>
  <header class="heading"><div class="editor-path"><button id="edit-back" class="path-parent">主机</button><img src="icons/chevron.svg" alt=""><h1 id="edit-title">添加主机</h1></div></header>
  <div id="form-content" class="form-content">
- <div id="host-protocol" class="quality-options protocol-picker" hidden><button id="protocol-rdp" class="quality-option">RDP</button><button id="protocol-rustdesk" class="quality-option">RustDesk</button><button id="protocol-android" class="quality-option">Android</button></div>
+ <div id="host-protocol" class="quality-options protocol-picker" hidden><button id="protocol-rdp" class="quality-option">RDP</button><button id="protocol-vnc" class="quality-option">VNC</button><button id="protocol-rustdesk" class="quality-option">RustDesk</button><button id="protocol-android" class="quality-option">Android</button></div>
  <div class="form-columns"><div class="form-column">
  <div class="group-title" id="l10n-24">连接信息</div><div class="form-section">
  <div class="form-row"><div class="wide"><label for="field-name" id="l10n-25">名称</label><input id="field-name" placeholder="例如：办公室电脑" autocomplete="off"></div><div class="wide"><label for="field-group" id="l10n-40">分组（可选）</label><input id="field-group" placeholder="例如：办公环境" autocomplete="off"></div></div>
- <div id="rdp-address-fields" class="form-row"><div class="wide"><label for="field-address" id="l10n-26">主机地址</label><input id="field-address" placeholder="IP 地址或域名" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div class="narrow"><label for="field-port" id="l10n-27">端口</label><input id="field-port" type="number" value="3389" inputmode="numeric"></div></div>
+ <div id="desktop-address-fields" class="form-row"><div class="wide"><label for="field-address" id="l10n-26">主机地址</label><input id="field-address" placeholder="IP 地址或域名" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div id="rdp-port" class="narrow"><label for="field-port" id="l10n-27">端口</label><input id="field-port" type="number" value="3389" inputmode="numeric"></div><div id="vnc-port" class="narrow" hidden><label for="field-vnc-port" id="vnc-port-label">端口</label><input id="field-vnc-port" type="number" value="5900" inputmode="numeric"></div></div>
+ <div id="vnc-credentials" hidden><label for="field-vnc-password" id="vnc-password-label">VNC 密码（可选）</label><input id="field-vnc-password" type="password" autocomplete="off"></div>
  <div id="rustdesk-fields" hidden><label for="field-rustdesk-id" id="rustdesk-id-label">RustDesk 设备 ID 或 IP 地址</label><input id="field-rustdesk-id" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="rustdesk-help"><p id="rustdesk-help" class="form-help">IP 直连需在远端启用 RustDesk 的直连功能。</p></div>
  <div id="rustdesk-credentials" hidden><label for="field-rustdesk-password" id="rustdesk-password-label">RustDesk 密码（可选）</label><input id="field-rustdesk-password" type="password" autocomplete="off"></div>
  </div>
@@ -403,13 +428,14 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
  <button id="rustdesk-force-relay" class="toggle" role="checkbox" aria-checked="false"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="rustdesk-force-relay-label">始终使用中继</span></button>
  </div></div>
  <div class="group-title" id="l10n-34">显示与共享</div><div class="form-section">
- <div><label id="quality-label">画面质量</label><div id="quality-presets" class="quality-options" role="group" aria-labelledby="quality-label"><button id="quality-smooth" class="quality-option" aria-pressed="false">流畅</button><button id="quality-balanced" class="quality-option" aria-pressed="false">均衡</button><button id="quality-high" class="quality-option selected" aria-pressed="true">高清</button><button id="quality-custom" class="quality-option" aria-pressed="false" hidden>自定义</button></div><p id="quality-help" class="quality-help">流畅：窗口最高 1280 × 720、16 位色；均衡：窗口最高 1920 × 1080、32 位色；高清：原始分辨率。全屏均适配显示器实际像素，前两档减少桌面特效。保存后重新连接生效。</p><p id="rustdesk-quality-help" class="quality-help" hidden>保存后开启新会话生效。RustDesk 公共中继会限制自定义画质和帧率。</p></div>
+ <div id="desktop-quality"><label id="quality-label">画面质量</label><div id="quality-presets" class="quality-options" role="group" aria-labelledby="quality-label"><button id="quality-smooth" class="quality-option" aria-pressed="false">流畅</button><button id="quality-balanced" class="quality-option" aria-pressed="false">均衡</button><button id="quality-high" class="quality-option selected" aria-pressed="true">高清</button><button id="quality-custom" class="quality-option" aria-pressed="false" hidden>自定义</button></div><p id="quality-help" class="quality-help">流畅：窗口最高 1280 × 720、16 位色；均衡：窗口最高 1920 × 1080、32 位色；高清：原始分辨率。全屏均适配显示器实际像素，前两档减少桌面特效。保存后重新连接生效。</p><p id="rustdesk-quality-help" class="quality-help" hidden>保存后开启新会话生效。RustDesk 公共中继会限制自定义画质和帧率。</p>
+ <p id="vnc-quality-help" class="quality-help" hidden>流畅使用 8 位色，均衡使用 16 位色，高清使用 24 位色。桌面分辨率由 VNC 服务端决定。保存后重新连接生效。</p></div>
  <div id="rustdesk-custom-quality" class="form-row" hidden>
  <div class="wide"><label for="field-rustdesk-image-quality" id="rustdesk-image-quality-label">码率比例（10–2000%）</label><input id="field-rustdesk-image-quality" type="number" min="10" max="2000" step="1" value="50" inputmode="numeric"></div>
  <div class="wide"><label for="field-rustdesk-fps" id="rustdesk-fps-label">目标帧率（5–120 FPS）</label><input id="field-rustdesk-fps" type="number" min="5" max="120" step="1" value="30" inputmode="numeric"></div>
  </div>
- <div id="rdp-options">
- <div class="form-row"><div class="wide"><label for="field-width" id="l10n-35">桌面宽度</label><input id="field-width" type="number" value="1600" inputmode="numeric"></div><div class="wide"><label for="field-height" id="l10n-36">桌面高度</label><input id="field-height" type="number" value="900" inputmode="numeric"></div></div>
+ <div id="desktop-sharing">
+ <div id="rdp-size-fields" class="form-row"><div class="wide"><label for="field-width" id="l10n-35">桌面宽度</label><input id="field-width" type="number" value="1600" inputmode="numeric"></div><div class="wide"><label for="field-height" id="l10n-36">桌面高度</label><input id="field-height" type="number" value="900" inputmode="numeric"></div></div>
  <div class="form-checks"><button id="field-clipboard" class="toggle" role="checkbox" aria-label="剪贴板重定向" aria-checked="true"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="l10n-37">剪贴板</span></button>
  <button id="field-console" class="toggle" role="checkbox" aria-label="连接控制台会话" aria-checked="false"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="l10n-45">控制台会话</span></button></div>
  <p class="form-help" id="l10n-38">连接使用 TLS 与网络级身份验证（NLA）。密码仅在本机加密保存。</p>
@@ -428,10 +454,11 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
   <div class="rdp-toolbar-row">
    <button id="rdp-drag" aria-label="移动工具条" title="移动工具条" class="rdp-drag"><img src="icons/toolbar-drag.svg" alt=""></button>
    <button id="rdp-toolbar-toggle" class="rdp-toggle" aria-label="收起工具条" title="收起工具条" aria-expanded="true" aria-controls="rdp-tools"><img id="rdp-toolbar-toggle-icon" src="icons/toolbar-collapse.svg" alt=""><span id="rdp-dot" class="rdp-dot"></span></button>
-   <div id="rdp-tools" class="rdp-tools"><button id="android-back" aria-label="返回" title="返回" hidden><img src="icons/back.svg" alt=""></button><button id="screens-toggle" aria-label="切换屏幕" title="切换屏幕" aria-expanded="false" aria-controls="screens-panel" hidden><img src="icons/desktop.svg" alt=""></button><button id="rdp-back" aria-label="返回会话" title="返回会话" ><img src="icons/back.svg" alt=""></button><button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img src="icons/toolbar-info.svg" alt=""></button><button id="rdp-fullscreen" aria-label="全屏" title="全屏" ><img id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""></button><button id="rdp-reconnect" aria-label="重连" title="重连" ><img src="icons/toolbar-reconnect.svg" alt=""></button><button id="rdp-keys-toggle" aria-label="远程快捷键" title="远程快捷键" aria-pressed="false" aria-controls="l10n-43"><img src="icons/toolbar-keyboard.svg" alt=""></button><button id="rdp-close" aria-label="断开" title="断开" class="danger"><img src="icons/toolbar-disconnect.svg" alt=""></button></div>
+   <div id="rdp-tools" class="rdp-tools"><button id="screens-toggle" aria-label="切换屏幕" title="切换屏幕" aria-expanded="false" aria-controls="screens-panel" hidden><img src="icons/desktop.svg" alt=""></button><button id="rdp-back" aria-label="返回会话" title="返回会话" ><img src="icons/back.svg" alt=""></button><button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img src="icons/toolbar-info.svg" alt=""></button><button id="rdp-fullscreen" aria-label="全屏" title="全屏" ><img id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""></button><button id="rdp-reconnect" aria-label="重连" title="重连" ><img src="icons/toolbar-reconnect.svg" alt=""></button><button id="rdp-keys-toggle" aria-label="远程快捷键" title="远程快捷键" aria-pressed="false" aria-controls="l10n-43"><img src="icons/toolbar-keyboard.svg" alt=""></button><button id="rdp-close" aria-label="断开" title="断开" class="danger"><img src="icons/toolbar-disconnect.svg" alt=""></button></div>
   </div>
   <div id="l10n-43" class="rdp-keys" aria-label="远程快捷键" hidden><button id="key-cad" aria-label="Ctrl+Alt+Del" title="Ctrl+Alt+Del" ><img src="icons/toolbar-cad.svg" alt=""></button><button id="key-alt-tab" aria-label="Alt+Tab" title="Alt+Tab" ><img src="icons/toolbar-alt-tab.svg" alt=""></button><button id="key-win" aria-label="Win" title="Win" ><img src="icons/toolbar-win.svg" alt=""></button><button id="key-esc" aria-label="Esc" title="Esc" ><img src="icons/toolbar-esc.svg" alt=""></button><button id="key-tab" aria-label="Tab" title="Tab" ><img src="icons/toolbar-tab.svg" alt=""></button><button id="key-enter" aria-label="Enter" title="Enter" ><img src="icons/toolbar-enter.svg" alt=""></button><button id="key-backspace" aria-label="退格" title="退格" ><img src="icons/toolbar-backspace.svg" alt=""></button></div>
   <div id="android-keys" class="rdp-keys" role="group" aria-label="安卓按键" hidden>
+   <button id="android-back" aria-label="返回" title="返回"><img src="icons/back.svg" alt=""></button>
    <button id="android-key:home" aria-label="主屏幕" title="主屏幕"><img src="icons/toolbar-home.svg" alt=""></button><button id="android-key:recents" aria-label="最近任务" title="最近任务"><img src="icons/toolbar-recents.svg" alt=""></button>
    <button id="android-key:volume-down" aria-label="音量减" title="音量减"><img src="icons/toolbar-volume-down.svg" alt=""></button><button id="android-key:volume-up" aria-label="音量加" title="音量加"><img src="icons/toolbar-volume-up.svg" alt=""></button><button id="android-key:power" aria-label="电源" title="电源"><img src="icons/toolbar-power.svg" alt=""></button>
   </div>
@@ -455,12 +482,12 @@ button.record-main{padding:0;min-height:32px;background:transparent;border:0}
  </button>
  <div class="row-actions"><button id="host-favorite" class="icon-action" aria-label="收藏" aria-pressed="false"><img class="star-outline" src="icons/star.svg" alt=""><img class="star-fill" src="icons/star-fill.svg" alt=""></button><button id="host-edit" class="icon-action" aria-label="编辑"><img src="icons/pencil-simple.svg" alt=""></button></div>
 </article>
-<article id="session-template" class="record-row">
- <button id="session-open" class="record-main">
-  <span class="record-name"><span id="session-name"></span><span id="session-meta" class="record-detail"></span></span>
-  <span id="session-address" class="record-address"></span><span id="session-state" class="record-extra"></span>
+<article id="session-template" class="session-card">
+ <button id="session-open" class="session-open">
+  <span class="session-preview"><img class="session-icon" src="icons/desktop.svg" alt=""><img id="session-image" class="session-image" alt="" hidden></span>
+  <span class="session-copy"><span id="session-name" class="session-name"></span><span id="session-address" class="session-address mono"></span></span>
  </button>
- <div class="row-actions"><button id="session-close" class="danger">断开</button></div>
+ <div class="session-footer"><span class="session-details"><i id="session-dot" class="status-dot"></i><span id="session-state" class="session-state"></span><span id="session-meta" class="session-meta"></span></span><button id="session-close" class="session-close danger">断开</button></div>
 </article>
 <button id="android-device-template" class="language-option"><span id="device-name"></span><span id="device-serial" class="mono"></span></button>
 </div>

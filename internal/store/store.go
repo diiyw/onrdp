@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ import (
 const (
 	Android  = "android"
 	RustDesk = "rustdesk"
+	VNC      = "vnc"
 )
 
 // Host is one saved device. Credentials live in the same encrypted blob as the
@@ -93,6 +95,17 @@ func (h Host) Validate() error {
 			return err
 		}
 		return nil
+	case VNC:
+		if strings.TrimSpace(h.Name) == "" || strings.TrimSpace(h.Address) == "" {
+			return i18n.NewError("请填写名称和主机地址")
+		}
+		if h.Port < 1 || h.Port > 65535 {
+			return ErrPortRange
+		}
+		if strings.ContainsAny(h.Address, " /\t\r\n\x00[]") || strings.Contains(h.Address, ":") && !validIPv6(h.Address) {
+			return i18n.NewError("主机地址格式不正确")
+		}
+		return nil
 	}
 	if strings.TrimSpace(h.Name) == "" || strings.TrimSpace(h.Address) == "" || strings.TrimSpace(h.User) == "" {
 		return ErrFieldMissing
@@ -107,6 +120,11 @@ func (h Host) Validate() error {
 		return ErrPasswordMissing
 	}
 	return nil
+}
+
+func validIPv6(address string) bool {
+	ip, err := netip.ParseAddr(address)
+	return err == nil && ip.Is6()
 }
 
 var (

@@ -244,6 +244,7 @@ func (m *Mod) startMirrorRun() {
 	mirror.run = run
 	m.pressed = [3]bool{}
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
+	m.frameReady = false
 	m.dirty = true
 	mirror.message = m.tr("正在连接…")
 	m.renderDisplays()
@@ -405,9 +406,7 @@ func (m *Mod) syncMirror() {
 	}
 	m.status.Width, m.status.Height = width, height
 	region := rdpclient.Region{Width: width, Height: height, Pixels: pixels}
-	if m.frame.Apply([]rdpclient.Region{region}, width, height, 0) {
-		m.node("rdp-frame").SetAttribute("src", m.frame.Source())
-	}
+	m.applySessionFrame([]rdpclient.Region{region}, width, height, 0)
 	if m.window.State != rdpclient.StateConnected {
 		mirror.retries = 0
 		mirror.message = ""

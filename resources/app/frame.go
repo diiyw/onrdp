@@ -29,14 +29,24 @@ type frameTexture struct {
 	height     int
 	version    uint64
 	generation uint64
+	revision   uint64
+	previews   map[string]*sessionPreview
 }
 
 // ResolveHTMLImage satisfies the engine's HTML image provider contract. Width
 // and height are the laid-out CSS size and are ignored: the texture keeps the
 // remote framebuffer's resolution and the page scales it with object-fit.
 func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*graphics.Texture, bool) {
-	if path, _, _ := strings.Cut(source, "?"); path == framePath {
+	path, _, _ := strings.Cut(source, "?")
+	if path == framePath {
 		return f.texture, f.texture != nil
+	}
+	if id, ok := strings.CutPrefix(path, sessionPreviewPath); ok {
+		preview := f.previews[id]
+		if preview != nil && preview.texture != nil {
+			return preview.texture, true
+		}
+		return nil, false
 	}
 	if f.previous != nil {
 		return f.previous.ResolveHTMLImage(source, width, height)
@@ -47,10 +57,14 @@ func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*
 // Source is the image address for the current texture. It changes exactly when
 // the texture object changes, never for in-place pixel updates.
 func (f *frameTexture) Source() string {
+	return f.source(framePath)
+}
+
+func (f *frameTexture) source(path string) string {
 	if f.version == 0 {
-		return framePath
+		return path
 	}
-	return framePath + "?v=" + strconv.FormatUint(f.version, 10)
+	return path + "?v=" + strconv.FormatUint(f.version, 10)
 }
 
 // Apply publishes new framebuffer regions and reports whether the texture
@@ -132,6 +146,10 @@ func (f *frameTexture) rebuild(width, height int, generation uint64, regions []r
 
 // Dispose releases the GPU texture when the module shuts down.
 func (f *frameTexture) Dispose() {
+	for _, preview := range f.previews {
+		preview.Dispose()
+	}
+	clear(f.previews)
 	if f.texture != nil {
 		f.texture.Dispose()
 		f.texture = nil

@@ -123,6 +123,9 @@ func activateWindow(ctx *window.Context) {
 	}
 }
 
+// Onix continues to update minimized windows on Linux.
+func windowMinimized(*window.Context) bool { return false }
+
 func placeWindow(ctx *window.Context, width, height int, center bool) bool {
 	// The packaged Onix OpenGL backend uses X11 (or XWayland).
 	id := ctx.NativeX11Window()

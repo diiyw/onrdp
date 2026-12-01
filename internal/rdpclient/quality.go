@@ -1,7 +1,7 @@
 package rdpclient
 
-// Quality controls the requested desktop size and RDP visual effects. The zero
-// value preserves the original full-resolution behavior of saved hosts.
+// Quality controls RDP display settings and VNC color depth. The zero value
+// preserves the original quality of saved hosts.
 type Quality string
 
 const (
