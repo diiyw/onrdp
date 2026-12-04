@@ -124,8 +124,8 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	host, user, password, domain := C.CString(cfg.Host), C.CString(cfg.Username), C.CString(cfg.Password), C.CString(cfg.Domain)
 	ctx := C.onrdp_new(C.uintptr_t(handle), host, C.int(clamp(cfg.Port, 1, 65535)), user, password, domain,
 		C.int(cfg.Width), C.int(cfg.Height), boolInt(cfg.Clipboard), boolInt(cfg.Console),
-		C.int(cfg.Quality.colorDepth()), boolInt(cfg.Quality.Normalized() != QualityHigh),
-		boolInt(os.Getenv("ONRDP_HW_DECODE") != "0"))
+		C.int(cfg.Quality.colorDepth()), boolInt(cfg.RDPEffects.reduced(cfg.Quality)),
+		boolInt(!cfg.RDPBitmapOnly && os.Getenv("ONRDP_HW_DECODE") != "0"))
 	C.free(unsafe.Pointer(host))
 	C.free(unsafe.Pointer(user))
 	C.free(unsafe.Pointer(password))

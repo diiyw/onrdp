@@ -17,6 +17,16 @@ import (
 // scanner then leaves it alone, while the runtime provider resolves it.
 const framePath = "rdp-frame"
 
+// fitSessionFrame matches the centered object-fit:contain used by rdp-frame.
+func fitSessionFrame(bounds htmlui.Rect, width, height int) (scale, offsetX, offsetY float32, ok bool) {
+	if bounds.Width <= 0 || bounds.Height <= 0 || width <= 0 || height <= 0 {
+		return 0, 0, 0, false
+	}
+	scale = min(bounds.Width/float32(width), bounds.Height/float32(height))
+	drawnWidth, drawnHeight := float32(width)*scale, float32(height)*scale
+	return scale, (bounds.Width - drawnWidth) * .5, (bounds.Height - drawnHeight) * .5, true
+}
+
 // frameTexture owns the texture the page's image element displays, and doubles
 // as the surface's image provider. Any other source falls through to the
 // project provider, which keeps the bundled icons working.
@@ -29,8 +39,7 @@ type frameTexture struct {
 	height     int
 	version    uint64
 	generation uint64
-	revision   uint64
-	previews   map[string]*sessionPreview
+	tabID      string
 }
 
 // ResolveHTMLImage satisfies the engine's HTML image provider contract. Width
@@ -41,13 +50,6 @@ func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*
 	if path == framePath {
 		return f.texture, f.texture != nil
 	}
-	if id, ok := strings.CutPrefix(path, sessionPreviewPath); ok {
-		preview := f.previews[id]
-		if preview != nil && preview.texture != nil {
-			return preview.texture, true
-		}
-		return nil, false
-	}
 	if f.previous != nil {
 		return f.previous.ResolveHTMLImage(source, width, height)
 	}
@@ -57,14 +59,13 @@ func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*
 // Source is the image address for the current texture. It changes exactly when
 // the texture object changes, never for in-place pixel updates.
 func (f *frameTexture) Source() string {
-	return f.source(framePath)
-}
-
-func (f *frameTexture) source(path string) string {
-	if f.version == 0 {
-		return path
+	if f.tabID != "" {
+		return framePath + "?tab=" + f.tabID + "&v=" + strconv.FormatUint(f.version, 10)
 	}
-	return path + "?v=" + strconv.FormatUint(f.version, 10)
+	if f.version == 0 {
+		return framePath
+	}
+	return framePath + "?v=" + strconv.FormatUint(f.version, 10)
 }
 
 // Apply publishes new framebuffer regions and reports whether the texture
@@ -111,10 +112,7 @@ func validRegion(region rdpclient.Region, width, height int) bool {
 // the new generation avoids a black flash in the meantime.
 func (f *frameTexture) rebuild(width, height int, generation uint64, regions []rdpclient.Region) bool {
 	// Dispose the old texture before reusing its shared CPU pixels.
-	if f.texture != nil {
-		f.texture.Dispose()
-		f.texture = nil
-	}
+	f.releaseTexture()
 	size := width * height * 4
 	if cap(f.buffer) != size {
 		f.buffer = make([]byte, size)
@@ -133,27 +131,34 @@ func (f *frameTexture) rebuild(width, height int, generation uint64, regions []r
 			copy(f.buffer[dstOffset:dstOffset+rowBytes], region.Pixels[srcOffset:srcOffset+rowBytes])
 		}
 	}
-	texture := graphics.CreateTextureBySharedImage(&image.RGBA{
-		Pix:    f.buffer,
-		Stride: width * 4,
-		Rect:   image.Rect(0, 0, width, height),
-	}, false, graphics.ResourceUsageDefault)
-	f.texture = texture
 	f.width, f.height, f.generation = width, height, generation
-	f.version++
+	f.restoreTexture()
 	return true
 }
 
-// Dispose releases the GPU texture when the module shuts down.
-func (f *frameTexture) Dispose() {
-	for _, preview := range f.previews {
-		preview.Dispose()
-	}
-	clear(f.previews)
+func (f *frameTexture) releaseTexture() {
 	if f.texture != nil {
 		f.texture.Dispose()
 		f.texture = nil
 	}
+}
+
+func (f *frameTexture) restoreTexture() {
+	if f.texture != nil || len(f.buffer) == 0 {
+		return
+	}
+	width, height := f.width, f.height
+	f.texture = graphics.CreateTextureBySharedImage(&image.RGBA{
+		Pix:    f.buffer,
+		Stride: width * 4,
+		Rect:   image.Rect(0, 0, width, height),
+	}, false, graphics.ResourceUsageDefault)
+	f.version++
+}
+
+// Dispose releases the GPU texture when the module shuts down.
+func (f *frameTexture) Dispose() {
+	f.releaseTexture()
 	f.buffer = nil
 	clear(f.updates[:])
 	f.width, f.height, f.generation = 0, 0, 0

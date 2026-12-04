@@ -9,14 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/onix-engine/onix/font"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
-	onixtext "github.com/onix-engine/onix/text"
-	htmlui "github.com/onix-engine/onix/ui/html"
 
 	"onrdp/internal/i18n"
-	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
@@ -35,7 +31,7 @@ type androidPicker struct {
 }
 
 func (m *Mod) refreshAndroidDevices() {
-	if !m.sessionLauncher() || m.android.pending != nil {
+	if m.window == nil || m.android.pending != nil {
 		return
 	}
 	m.android = androidPicker{}
@@ -123,20 +119,24 @@ func (m *Mod) selectAndroidDevice(c *module.Context, serial string) {
 	}
 }
 
-func (m *Mod) androidDecoder(session *platform.DesktopWindow) string {
-	decoder := session.Decoder
-	if decoder == "" {
-		return "scrcpy"
+func (m *Mod) androidVideoOptions() (scrcpy.VideoOptions, error) {
+	parse := func(field string) (uint64, error) {
+		value := strings.TrimSpace(m.fields[field])
+		if value == "" {
+			return 0, nil
+		}
+		return strconv.ParseUint(value, 10, 32)
 	}
-	if decoder == "software" {
-		return m.tr("软件解码")
+	bitRate, bitRateErr := parse("android-bitrate")
+	fps, fpsErr := parse("android-fps")
+	if bitRateErr != nil || fpsErr != nil {
+		return scrcpy.VideoOptions{}, i18n.NewError("视频码率和帧率必须为非负整数")
 	}
-	return m.tr("%s 硬件解码", decoder)
+	return scrcpy.VideoOptions{BitRateKbps: uint32(bitRate), MaxFPS: uint32(fps)}, nil
 }
 
-// One Onix window owns the toolbar, frame texture, and active display.
+// Each Android tab owns its decoder and display navigation.
 type androidMirror struct {
-	font          *onixtext.Font
 	tools         scrcpy.Tools
 	host          store.Host
 	display       int // most recently requested display
@@ -153,7 +153,7 @@ type androidMirror struct {
 	starting      bool
 	pinned        bool
 	returningHome bool
-	fitPending    bool
+	decoder       string
 	history       []int
 	exitResult    chan error
 	cancelExit    context.CancelFunc
@@ -168,7 +168,6 @@ type androidMirror struct {
 
 type mirrorRun struct {
 	cancelledForSwitch bool // UI thread only
-	windowFitted       bool
 	display            int
 	width, height      int
 	touching           bool
@@ -186,34 +185,13 @@ type displayScan struct {
 	connectErr error
 }
 
-func (m *Mod) startAndroidChild(c *module.Context) {
-	h, ok := m.findHost(m.window.Host.ID)
-	if !ok || h.Protocol != store.Android {
-		m.finishAndroid(i18n.NewError("找不到远程主机"))
-		return
-	}
+func (m *Mod) startAndroid(h store.Host) {
 	tools, err := scrcpy.Resolve()
 	if err != nil {
 		m.finishAndroid(err)
 		return
 	}
-	m.host.SetWindowTitle(h.Name + " · OnRDP")
-	m.selected = h.ID
-	m.hide("rdp-back", true)
 	m.mirror = &androidMirror{tools: tools, host: h, starting: true, displays: []scrcpy.Display{{ID: 0}}}
-	// Each native window has its own graphics device. A process-wide glyph
-	// atlas can lose letters when the launcher and toolbar upload to it.
-	root := c.Content().Root()
-	if surface, ok := c.Content().Get[htmlui.Surface](root); ok && surface.Font == nil {
-		if face, err := font.LoadDefault(); err == nil {
-			m.mirror.font = onixtext.NewFont(face)
-			surface.Font = m.mirror.font
-			if err := c.Content().Insert(root, surface); err != nil {
-				m.finishAndroid(err)
-				return
-			}
-		}
-	}
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	m.route("rdp")
 	m.renderToolbar()
@@ -221,13 +199,44 @@ func (m *Mod) startAndroidChild(c *module.Context) {
 }
 
 func (m *Mod) finishAndroid(err error) {
-	m.window.Err = err
-	m.publishSessionState(rdpclient.StateClosed)
-	m.host.RequestClose()
+	m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
+	if m.mirror != nil {
+		m.mirror.close()
+		m.mirror = nil
+	}
+	m.dirty = true
+}
+
+// Complete the initial ADB scan even if the user has already switched tabs.
+func (tab *connectionTab) startPendingMirror(clipboard bool, wake func()) {
+	mirror := tab.mirror
+	select {
+	case result := <-mirror.scan:
+		mirror.scan, mirror.cancelScan = nil, nil
+		if result.connectErr != nil {
+			tab.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: result.connectErr}
+			mirror.close()
+			tab.mirror = nil
+			return
+		}
+		if result.err == nil {
+			mirror.display = mirror.updateDisplays(result.displays)
+		}
+		mirror.startRun(clipboard, wake)
+	default:
+	}
 }
 
 func (m *Mod) startMirrorRun() {
-	mirror := m.mirror
+	m.mirror.startRun(m.vault.Settings().Clipboard, m.target.wake)
+	m.pressed = [3]bool{}
+	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
+	m.dirty = true
+	m.mirror.message = m.tr("正在连接…")
+	m.renderDisplays()
+}
+
+func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
 	mirror.retryAfter = time.Time{}
 	run := &mirrorRun{display: mirror.display, keysDown: make(map[input.KeyCode]uint32)}
 	if run.display == 0 {
@@ -242,16 +251,12 @@ func (m *Mod) startMirrorRun() {
 		}
 	}
 	mirror.run = run
-	m.pressed = [3]bool{}
-	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
-	m.frameReady = false
-	m.dirty = true
-	mirror.message = m.tr("正在连接…")
-	m.renderDisplays()
-	m.publishSessionState(rdpclient.StateConnecting)
-	target := scrcpy.Target{Address: mirror.host.Address, Wireless: mirror.host.Wireless && !mirror.starting, DisplayID: run.display}
+	target := scrcpy.Target{
+		Address: mirror.host.Address, Wireless: mirror.host.Wireless && !mirror.starting,
+		DisplayID: run.display, Video: mirror.host.AndroidVideo,
+	}
 	mirror.starting = false
-	run.native = mirror.tools.Start(target, m.vault.Settings().Clipboard, m.host.RequestRender)
+	run.native = mirror.tools.Start(target, clipboard, wake)
 }
 
 func (m *Mod) selectDisplay(value string) {
@@ -302,7 +307,6 @@ func (m *Mod) restartMirror() {
 		mirror.cancelScan()
 	}
 	m.status.State = rdpclient.StateConnecting
-	m.publishSessionState(rdpclient.StateConnecting)
 	m.dirty = true
 	mirror.run.native.Close()
 	mirror.message = m.tr("正在切换屏幕…")
@@ -323,7 +327,7 @@ func (m *Mod) refreshDisplays() {
 	if run := mirror.run; run != nil && !run.cancelledForSwitch && time.Now().Before(run.launchUntil) {
 		beforeTap = run.beforeTap
 	}
-	wake := m.host.RequestRender
+	wake := m.target.wake
 	mirror.scans.Go(func() {
 		defer cancel()
 		result := displayScan{display: display}
@@ -350,6 +354,17 @@ func (m *Mod) refreshDisplays() {
 
 func (m *Mod) syncMirror() {
 	mirror := m.mirror
+	if mirror.starting {
+		m.startPendingMirror(m.vault.Settings().Clipboard, m.target.wake)
+		if m.mirror == nil {
+			m.dirty = true
+			return
+		}
+		if mirror.starting {
+			return
+		}
+		m.renderDisplays()
+	}
 	m.syncDisplayNavigation()
 	m.syncAndroidAPKs()
 	run := mirror.run
@@ -379,7 +394,6 @@ func (m *Mod) syncMirror() {
 				m.toolbar.collapsed = false
 			}
 			m.dirty = true
-			m.publishSessionState(m.status.State)
 			m.refreshDisplays()
 			m.renderDisplays()
 		} else {
@@ -391,7 +405,7 @@ func (m *Mod) syncMirror() {
 		return
 	}
 	if text, ok := run.native.TakeClipboard(); ok && m.host.SetClipboardText != nil {
-		m.host.SetClipboardText(text)
+		m.host.SetClipboardText(text, nil)
 	}
 	pixels, width, height, decoder := run.native.Frame(mirror.pixels)
 	if pixels == nil {
@@ -400,37 +414,23 @@ func (m *Mod) syncMirror() {
 	mirror.pixels = pixels
 	if width != run.width || height != run.height {
 		m.dirty = true
-		mirror.fitPending = true
 		run.width, run.height = width, height
-		m.fitAndroidWindow()
 	}
 	m.status.Width, m.status.Height = width, height
 	region := rdpclient.Region{Width: width, Height: height, Pixels: pixels}
 	m.applySessionFrame([]rdpclient.Region{region}, width, height, 0)
-	if m.window.State != rdpclient.StateConnected {
+	if m.status.State != rdpclient.StateConnected {
 		mirror.retries = 0
 		mirror.message = ""
 		m.status.State = rdpclient.StateConnected
 		m.dirty = true
-		m.window.Decoder = decoder
-		m.publishSessionState(rdpclient.StateConnected)
+		mirror.decoder = decoder
 		if mirror.returningHome && run.display == 0 {
 			m.pressAndroidButton("home")
 		}
 		// A wireless connection has an addressable ADB transport after startup.
 		m.refreshDisplays()
 		m.renderDisplays()
-	}
-}
-
-func (m *Mod) fitAndroidWindow() {
-	mirror := m.mirror
-	run := mirror.run
-	if mirror.fitPending && !m.fullscreen && run != nil && !run.cancelledForSwitch && run.width > 0 && m.window.FitFrame != nil {
-		if m.window.FitFrame(run.width, run.height, !run.windowFitted) {
-			run.windowFitted = true
-			mirror.fitPending = false
-		}
 	}
 }
 
@@ -483,7 +483,4 @@ func (mirror *androidMirror) close() {
 		mirror.run.native.Wait()
 	}
 	mirror.scans.Wait()
-	if mirror.font != nil {
-		_ = mirror.font.Dispose()
-	}
 }

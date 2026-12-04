@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送 `main` 或更新拉取请求时构建桌面安装包。在 Actions 页面手动运行 `Build desktop installers` 并填写 `release_tag`（如 `v0.2.0`），所有平台构建成功后会发布到 GitHub Releases。留空时可手动构建并从工作流运行页面下载产物。
 
-需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.1.10，不依赖相邻的引擎目录。
+需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.6.0，不依赖相邻的引擎目录。
 
 ### macOS 开发环境
 
@@ -66,7 +66,7 @@ scripts/build-macos.sh
 
 输出为 `dist/macos/OnRDP.app` 和 `dist/macos/OnRDP-macos-arm64-FreeRDP.zip`（Intel Mac 为 `amd64`）。包内采用 ad-hoc 签名，Developer ID 签名及 Apple 公证仍需发行者的证书。
 
-工具条运行时切换的图标在 `resources/app/mod.json` 中显式声明。macOS 构建会读取打包后的资源并解码全部 SVG 图标，缺失或无法解码时停止打包。
+工具条运行时切换所需的额外图标在 `resources/app/mod.json` 中显式声明。macOS 构建会读取打包后的资源并解码应用引用的 SVG 图标，缺失或无法解码时停止打包。
 
 使用 `scripts/build-macos.sh` 生成 `.app`。脚本通过 `editor.BuildProject` 生成从源码目录外启动所需的资源挂载入口，并检查非系统 dylib 是否随包提供。
 

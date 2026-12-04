@@ -36,18 +36,19 @@ func (m *Mod) localize() {
 		m.toolbarLabel(item.id, item.key)
 	}
 	m.node("rdp-toolbar").SetAttribute("aria-label", m.tr("远程工具条"))
+	m.layoutSidebar()
 	m.renderToolbar()
 	if m.mirror != nil {
 		m.renderDisplays()
 	}
-	m.hide("rdp-tooltip", true)
+	m.hideToolbarTooltip()
 	if m.page == "edit" {
 		if m.draft.Protocol == "android" {
 			m.renderAndroidDevices()
 		}
 		m.renderHostProtocol()
 	}
-	m.listSignature = ""
+	m.listDirty = true
 	m.dirty = true
 }
 
@@ -103,6 +104,51 @@ func (m *Mod) setLanguage(code string) {
 // textBindings lists the static text targets. Leaf nodes only: controls and
 // icons keep their structure so their own attributes stay intact.
 var textBindings = []struct{ id, attribute, key string }{
+	{"updates-title", "", "更新"},
+	{"update-check", "", "检查更新"},
+	{"update-install", "", "安装更新"},
+	{"setting-mcp-enabled", "aria-label", "启用 MCP 服务"},
+	{"setting-mcp-enabled-label", "", "启用 MCP 服务"},
+	{"setting-mcp-ip-label", "", "监听 IP 地址"},
+	{"setting-mcp-port-label", "", "端口"},
+	{"setting-mcp-save", "", "保存 MCP 设置"},
+	{"setting-mcp-token-toggle", "", "访问令牌"},
+	{"setting-mcp-token-label", "", "访问令牌"},
+	{"setting-mcp-copy", "", "复制"},
+	{"detail-heading", "", "连接信息"},
+	{"protocol-label", "", "协议"},
+	{"detail-user-label", "", "用户名"},
+	{"display-label", "", "分辨率"},
+	{"detail-connect", "", "连接"},
+	{"detail-edit", "", "编辑"},
+	{"nav-home", "aria-label", "首页"},
+	{"nav-home", "title", "首页"},
+	{"new-tab", "aria-label", "选择主机"},
+	{"picker-empty", "", "尚未添加主机"},
+	{"window-close", "title", "关闭窗口"},
+	{"window-close", "aria-label", "关闭窗口"},
+	{"window-minimize", "title", "最小化"},
+	{"window-minimize", "aria-label", "最小化"},
+	{"window-maximize", "title", "最大化或还原"},
+	{"window-maximize", "aria-label", "最大化或还原"},
+	{"new-tab", "title", "选择主机"},
+	{"setting-ssh-otp-label", "", "SSH 验证码提示"},
+	{"setting-ssh-otp-help", "", "每行填写一条服务器显示的完整验证码提示。"},
+	{"setting-ssh-otp-save", "", "保存"},
+	{"ssh-port-label", "", "端口"},
+	{"ssh-password-label", "", "登录密码"},
+	{"ssh-passphrase-label", "", "私钥口令（可选）"},
+	{"ssh-user-label", "", "用户名"},
+	{"ssh-key-label", "", "私钥文件路径（可选）"},
+	{"ssh-authenticator-label", "", "验证器链接（可选）"},
+	{"ssh-authenticator-help", "", "可粘贴验证器链接，也可选取或拖入只含该 SSH 账号的二维码图片。"},
+	{"ssh-authenticator-saved", "", "验证器已保存"},
+	{"ssh-authenticator-pending", "", "点击「保存」后应用验证器设置"},
+	{"ssh-authenticator-import", "", "导入验证器二维码"},
+	{"ssh-authenticator-remove", "", "移除验证器"},
+	{"ssh-authenticator-autofill-label", "", "自动填入验证码"},
+	{"ssh-authenticator-autosubmit-label", "", "自动提交验证码"},
+	{"confirm-ssh-fill", "", "填入验证码"},
 	{"vnc-port-label", "", "端口"},
 	{"vnc-password-label", "", "VNC 密码（可选）"},
 	{"rustdesk-id-label", "", "RustDesk 设备 ID 或 IP 地址"},
@@ -120,35 +166,21 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"android-refresh", "", "刷新"},
 	{"android-detected", "", "ADB 设备"},
 	{"android-wireless", "", "无线连接"},
-
 	{"android-wireless-help", "", "使用设备显示的连接端口。首次使用无线调试时，请先用 adb pair 配对。"},
-	{"add-host-label", "", "添加主机"},
+	{"android-bitrate-label", "", "视频码率（Kbps）"},
+	{"android-fps-label", "", "最高帧率（FPS）"},
+	{"android-video-help", "", "留空或填 0 使用默认值，码率为 8000 Kbps，帧率不限。保存后重新连接生效。"},
 	{"sidebar", "aria-label", "主导航"},
-	{"library-title", "", "连接库"},
 	{"groups-title", "", "分组"},
-	{"favorites-label", "", "已收藏"},
-	{"nav-favorites", "title", "已收藏"},
-	{"nav-favorites", "aria-label", "已收藏"},
-	{"hosts-col-display", "", "连接信息"},
-	{"hosts-col-name", "", "名称"},
 	{"hosts-col-address", "", "主机地址"},
-	{"hosts-col-actions", "", "操作"},
 	{"hosts-col-group", "", "分组"},
 	{"nav-hosts", "title", "全部主机"},
-	{"nav-sessions", "title", "会话"},
 	{"nav-settings", "title", "设置"},
 	{"add-host", "aria-label", "添加主机"},
 	{"search", "placeholder", "搜索主机、地址或分组"},
 	{"search", "aria-label", "搜索主机"},
 	{"host-count", "", "0 台主机"},
-	{"active-count", "", "暂无连接"},
 	{"empty-add", "", "添加主机"},
-	{"l10n-4", "", "会话"},
-	{"close-all", "", "全部断开"},
-	{"session-summary", "", "连接过的桌面会显示在这里"},
-	{"l10n-5", "", "还没有会话"},
-	{"l10n-6", "", "选择一台主机，打开远程桌面。\n切换页面时，会话会继续保留。"},
-	{"go-hosts", "", "选择主机"},
 	{"l10n-7", "", "设置"},
 	{"appearance-title", "", "外观"},
 	{"theme-light", "", "亮色"},
@@ -167,10 +199,7 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"l10n-18", "", "凭据保存在本机"},
 	{"background-note", "", "主机密码经 AES-GCM 加密后写入本地凭据库，密钥由操作系统保管。删除主机时同时删除其凭据。"},
 	{"l10n-21", "", "全部主机"},
-	{"l10n-22", "", "会话"},
-	{"l10n-23", "", "设置"},
 	{"nav-hosts", "aria-label", "全部主机"},
-	{"nav-sessions", "aria-label", "会话"},
 	{"nav-settings", "aria-label", "设置"},
 	{"edit-back", "", "主机"},
 	{"edit-cancel", "", "取消"},
@@ -196,7 +225,17 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"quality-balanced", "", "均衡"},
 	{"quality-high", "", "高清"},
 	{"quality-custom", "", "自定义"},
-	{"quality-help", "", "流畅：窗口最高 1280 × 720、16 位色；均衡：窗口最高 1920 × 1080、32 位色；高清：原始分辨率。全屏均适配显示器实际像素，前两档减少桌面特效。保存后重新连接生效。"},
+	{"rdp-graphics-label", "", "图形传输模式"},
+	{"rdp-graphics-auto", "", "自动"},
+	{"rdp-graphics-bitmap", "", "传统位图"},
+	{"rdp-effects-label", "", "桌面特效"},
+	{"rdp-effects-auto", "", "跟随画质"},
+	{"rdp-effects-reduced", "", "减少"},
+	{"rdp-effects-enabled", "", "允许"},
+	{"vnc-encoding-label", "", "编码偏好"},
+	{"vnc-update-rate-label", "", "更新频率上限（次/秒）"},
+	{"vnc-update-rate-help", "", "留空或填 0 表示不限。服务端按画面变化返回更新。"},
+	{"quality-help", "", "流畅：窗口最高 1280 × 720、16 位色；均衡：窗口最高 1920 × 1080、32 位色；高清：原始分辨率。全屏均适配显示器实际像素。保存后重新连接生效。"},
 	{"vnc-quality-help", "", "流畅使用 8 位色，均衡使用 16 位色，高清使用 24 位色。桌面分辨率由 VNC 服务端决定。保存后重新连接生效。"},
 	{"rustdesk-quality-help", "", "保存后开启新会话生效。RustDesk 公共中继会限制自定义画质和帧率。"},
 	{"rustdesk-image-quality-label", "", "码率比例（10–2000%）"},
@@ -209,13 +248,12 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"field-console", "aria-label", "连接控制台会话"},
 	{"l10n-38", "", "连接使用 TLS 与网络级身份验证（NLA）。密码仅在本机加密保存。"},
 	{"edit-delete", "", "删除主机"},
-	{"rdp-back", "aria-label", "返回会话"},
 	{"rdp-fullscreen", "aria-label", "全屏"},
 	{"rdp-reconnect", "aria-label", "重连"},
-	{"rdp-close", "aria-label", "断开"},
 	{"rdp-input", "aria-label", "远程桌面输入"},
 	{"rdp-keyboard", "aria-label", "远程桌面输入"},
 	{"rdp-overlay-retry", "", "重新连接"},
+	{"ssh-copy", "", "复制"},
 	{"l10n-43", "aria-label", "远程快捷键"},
 	{"key-cad", "aria-label", "Ctrl+Alt+Del"},
 	{"key-alt-tab", "aria-label", "Alt+Tab"},

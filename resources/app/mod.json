@@ -22,13 +22,17 @@
       "kind": "image",
       "path": "icons/device-mobile.svg"
     },
-    "toolbar-expand": {
+    "device-mobile-dark": {
       "kind": "image",
-      "path": "icons/toolbar-expand.svg"
+      "path": "icons/device-mobile-dark.svg"
     },
     "toolbar-window": {
       "kind": "image",
       "path": "icons/toolbar-window.svg"
+    },
+    "toolbar-window-dark": {
+      "kind": "image",
+      "path": "icons/toolbar-window-dark.svg"
     },
     "icon-license": {
       "kind": "data",

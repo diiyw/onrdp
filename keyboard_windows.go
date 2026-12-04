@@ -9,6 +9,7 @@ package main
 
 static HWND sessionWindow;
 static HHOOK keyboardHook;
+static HIMC previousIME;
 static BYTE intercepted[256];
 
 static LRESULT CALLBACK sessionShortcut(int code, WPARAM message, LPARAM data) {
@@ -41,11 +42,14 @@ static int grabKeyboard(HWND window) {
 	keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, sessionShortcut, GetModuleHandleW(NULL), 0);
 	if (!keyboardHook) return 0;
 	sessionWindow = window;
+	previousIME = ImmAssociateContext(window, NULL);
 	return 1;
 }
 
 static void releaseKeyboard(void) {
 	UnhookWindowsHookEx(keyboardHook);
+	if (IsWindow(sessionWindow)) ImmAssociateContext(sessionWindow, previousIME);
+	previousIME = NULL;
 	keyboardHook = NULL;
 	sessionWindow = NULL;
 	ZeroMemory(intercepted, sizeof(intercepted));
@@ -68,8 +72,6 @@ import (
 
 func nativeKeyboard(ctx *window.Context) (func() bool, func() (float32, float32, bool), func() func()) {
 	handle := (C.HWND)(unsafe.Pointer(ctx.NativeHandle()))
-	// This session window uses key events and has no local editable fields.
-	C.ImmAssociateContextEx(handle, nil, 0)
 	return ctx.IsFocused, func() (float32, float32, bool) {
 			var point C.POINT
 			if C.clientPointer(handle, &point) == 0 {

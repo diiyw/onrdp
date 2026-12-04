@@ -74,7 +74,7 @@ def build():
     if scrcpy_target is None or host not in ("windows", "linux"):
         raise RuntimeError("Windows packages require a Windows or Linux amd64/arm64 build host")
     subprocess.run([
-        "go", "run", "github.com/onix-engine/onix/editor/cmd/onix@v0.1.10",
+        "go", "run", "github.com/onix-engine/onix/editor/cmd/onix@v0.6.0",
         "build", "-platform", "windows", "-mode", "release", "-package", "portable", str(ROOT),
     ], cwd=ROOT, check=True)
     dist = ROOT / "dist/windows"

@@ -33,6 +33,10 @@ func (r *mirrorRun) MouseMove(x, y int) {
 }
 
 func (r *mirrorRun) MouseButton(button int, down bool, x, y int) {
+	r.mouseButton(button, down, x, y, r.width, r.height)
+}
+
+func (r *mirrorRun) mouseButton(button int, down bool, x, y, width, height int) {
 	switch input.MouseButton(button) {
 	case input.MouseLeft:
 		action := byte(0)
@@ -40,7 +44,7 @@ func (r *mirrorRun) MouseButton(button int, down bool, x, y int) {
 			action = 1
 		}
 		r.touching = down
-		r.native.Touch(action, x, y, r.width, r.height)
+		r.native.Touch(action, x, y, width, height)
 		if !down && r.onTap != nil {
 			r.onTap()
 		}
@@ -73,6 +77,8 @@ func androidChordKey(key input.KeyCode) uint32 {
 		return 7 + uint32(key-input.KeyNum0)
 	case key >= input.KeyF1 && key <= input.KeyF12:
 		return 131 + uint32(key-input.KeyF1)
+	case key == input.KeySpace:
+		return 62
 	default:
 		return androidSpecialKeys[key]
 	}

@@ -33,6 +33,9 @@ func (t Tools) Connect(ctx context.Context, address string) error {
 }
 
 func (t Tools) stream(parent context.Context, target Target, s *Session) error {
+	if err := target.Video.Validate(); err != nil {
+		return err
+	}
 	core, err := t.load()
 	if err != nil {
 		return err
@@ -82,9 +85,17 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 	}
 	defer cleanup("forward", "--remove", "tcp:"+port)
 
-	cmd := adb(ctx, "shell", "CLASSPATH="+jar, "app_process", "/", "com.genymobile.scrcpy.Server", Version,
-		"scid="+id, "log_level=warn", "tunnel_forward=true", "audio=false", "send_device_meta=false", "video_codec=h264",
-		"display_id="+strconv.Itoa(target.DisplayID), "clipboard_autosync="+strconv.FormatBool(s.clipboard))
+	args := []string{"shell", "CLASSPATH=" + jar, "app_process", "/", "com.genymobile.scrcpy.Server", Version,
+		"scid=" + id, "log_level=warn", "tunnel_forward=true", "audio=false", "send_device_meta=false", "video_codec=h264",
+		"display_id=" + strconv.Itoa(target.DisplayID), "clipboard_autosync=" + strconv.FormatBool(s.clipboard)}
+	if target.Video.BitRateKbps != 0 {
+		bitRate := uint64(target.Video.BitRateKbps) * bitsPerKilobit
+		args = append(args, "video_bit_rate="+strconv.FormatUint(bitRate, 10))
+	}
+	if target.Video.MaxFPS != 0 {
+		args = append(args, "max_fps="+strconv.FormatUint(uint64(target.Video.MaxFPS), 10))
+	}
+	cmd := adb(ctx, args...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
 		return err

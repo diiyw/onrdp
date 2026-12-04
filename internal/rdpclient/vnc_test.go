@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -15,18 +16,19 @@ func TestVNCSession(t *testing.T) {
 		quality          Quality
 		format           []byte
 		red, green, blue []byte
+		preferRaw        bool
 	}{
-		{"default", "", []byte{32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0}, []byte{255, 0, 0, 0}, []byte{0, 255, 0, 0}, []byte{0, 0, 255, 0}},
-		{"smooth", QualitySmooth, []byte{8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2, 0, 0, 0, 0}, []byte{0xe0}, []byte{0x1c}, []byte{3}},
-		{"balanced", QualityBalanced, []byte{16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0}, []byte{0, 0xf8}, []byte{0xe0, 7}, []byte{31, 0}},
+		{"default", "", []byte{32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0}, []byte{255, 0, 0, 0}, []byte{0, 255, 0, 0}, []byte{0, 0, 255, 0}, false},
+		{"smooth", QualitySmooth, []byte{8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 5, 2, 0, 0, 0, 0}, []byte{0xe0}, []byte{0x1c}, []byte{3}, false},
+		{"balanced with Raw preference", QualityBalanced, []byte{16, 16, 0, 1, 0, 31, 0, 63, 0, 31, 11, 5, 0, 0, 0, 0}, []byte{0, 0xf8}, []byte{0xe0, 7}, []byte{31, 0}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testVNCSession(t, tc.quality, tc.format, tc.red, tc.green, tc.blue)
+			testVNCSession(t, tc.quality, tc.preferRaw, tc.format, tc.red, tc.green, tc.blue)
 		})
 	}
 }
 
-func testVNCSession(t *testing.T, quality Quality, format, red, green, blue []byte) {
+func testVNCSession(t *testing.T, quality Quality, preferRaw bool, format, red, green, blue []byte) {
 	t.Helper()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -43,7 +45,11 @@ func testVNCSession(t *testing.T, quality Quality, format, red, green, blue []by
 		}
 		defer socket.Close()
 		_ = socket.SetDeadline(time.Now().Add(5 * time.Second))
-		server <- runVNCFixture(socket, updated, format, red, green, blue)
+		encodings := []byte{2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33}
+		if preferRaw {
+			encodings[11], encodings[15] = 0, 5
+		}
+		server <- runVNCFixture(socket, updated, encodings, format, red, green, blue)
 	}()
 
 	wake := make(chan struct{}, 1)
@@ -56,7 +62,7 @@ func testVNCSession(t *testing.T, quality Quality, format, red, green, blue []by
 	defer client.Close()
 	client.Connect(Config{
 		Protocol: ProtocolVNC, Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port,
-		Clipboard: true, Quality: quality,
+		Clipboard: true, Quality: quality, VNCPreferRaw: preferRaw,
 	})
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
@@ -127,7 +133,44 @@ func testVNCSession(t *testing.T, quality Quality, format, red, green, blue []by
 	}
 }
 
-func runVNCFixture(socket net.Conn, updated chan<- struct{}, format, red, green, blue []byte) error {
+func TestVNCUpdatePacingKeepsInputResponsive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		socket, peer := net.Pipe()
+		defer peer.Close()
+		conn := &vncConnection{
+			Conn: socket, outgoing: make(chan []byte), writerDone: make(chan struct{}),
+			updateRequests: make(chan vncUpdateRequest),
+		}
+		start := time.Now()
+		interval := time.Second / 30
+		go conn.writeLoop(start, interval)
+		defer func() {
+			peer.Close()
+			close(conn.outgoing)
+			<-conn.writerDone
+		}()
+
+		conn.updateRequests <- vncUpdateRequest{width: 2, height: 1, incremental: true}
+		input := []byte{4, 1, 0, 0, 0, 0, 0, 'A'}
+		conn.outgoing <- input
+		got := make([]byte, len(input))
+		if _, err := io.ReadFull(peer, got); err != nil || !bytes.Equal(got, input) {
+			t.Fatalf("key message = %x, %v", got, err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("key message delayed by %v", elapsed)
+		}
+		var request [10]byte
+		if _, err := io.ReadFull(peer, request[:]); err != nil || request != [10]byte{3, 1, 0, 0, 0, 0, 0, 2, 0, 1} {
+			t.Fatalf("update request = %x, %v", request, err)
+		}
+		if elapsed := time.Since(start); elapsed != interval {
+			t.Fatalf("update requested after %v, want %v", elapsed, interval)
+		}
+	})
+}
+
+func runVNCFixture(socket net.Conn, updated chan<- struct{}, encodings, format, red, green, blue []byte) error {
 	init := []byte{0, 2, 0, 1, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 0, 0, 0, 0}
 	steps := []struct {
 		name string
@@ -138,7 +181,7 @@ func runVNCFixture(socket net.Conn, updated chan<- struct{}, format, red, green,
 		{"no authentication", []byte{1, 1}, []byte{1}},
 		{"shared session", []byte{0, 0, 0, 0}, []byte{1}},
 		{"pixel format", init, append([]byte{0, 0, 0, 0}, format...)},
-		{"encodings", nil, []byte{2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33}},
+		{"encodings", nil, encodings},
 		{"initial framebuffer request", nil, []byte{3, 0, 0, 0, 0, 0, 0, 2, 0, 1}},
 		{"Hextile followed by CopyRect", bytes.Join([][]byte{{
 			0, 0, 0, 2,

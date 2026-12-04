@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -403,6 +405,21 @@ func (c *Client) Flush() ([]rdpclient.Region, int, int, uint64) {
 		return c.region[:], s.width, s.height, c.status.Generation
 	}
 	return nil, c.status.Width, c.status.Height, c.status.Generation
+}
+
+// Screenshot copies the newest frame without taking it away from the renderer.
+func (c *Client) Screenshot() *image.NRGBA {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.active
+	if s == nil || c.status.State != rdpclient.StateConnected {
+		return nil
+	}
+	pixels := c.displayed
+	if s.fresh {
+		pixels = s.pixels
+	}
+	return &image.NRGBA{Pix: slices.Clone(pixels), Stride: s.width * 4, Rect: image.Rect(0, 0, s.width, s.height)}
 }
 
 func (c *Client) Close() {

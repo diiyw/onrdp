@@ -2,9 +2,10 @@ package app
 
 import (
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/onix-engine/onix/ecs"
 	"github.com/onix-engine/onix/graphics"
@@ -24,25 +25,6 @@ import (
 // testScene mirrors the production scene behavior: it owns nothing and only
 // forwards platform input to the UI module.
 type testScene struct{}
-
-func TestSessionWindowCentersOncePerConnection(t *testing.T) {
-	var moves int
-	m := &Mod{window: &platform.DesktopWindow{Host: store.Host{ID: "peer"}, Center: func() { moves++ }}}
-	for _, fullscreen := range []bool{false, true, false} {
-		m.fullscreen = fullscreen
-		before := moves
-		m.publishSessionState(rdpclient.StateConnecting)
-		m.publishSessionState(rdpclient.StateConnected)
-		m.publishSessionState(rdpclient.StateConnected)
-		want := before
-		if !fullscreen {
-			want++
-		}
-		if moves != want {
-			t.Fatalf("fullscreen=%t: got %d moves, want %d", fullscreen, moves, want)
-		}
-	}
-}
 
 // Exercise narrow windows as well as the default desktop size.
 const (
@@ -140,6 +122,9 @@ func mountRuntimeWithVault(t *testing.T, width, height int, host *module.Host, d
 	if err := context.Content().SyncHTML(); err != nil {
 		t.Fatalf("sync html: %v", err)
 	}
+	if mod.vault != nil {
+		mod.library.client = rdpclient.New(nil)
+	}
 	return context, mod, runtime, world
 }
 
@@ -179,14 +164,14 @@ func TestInstallBindsPageAndVault(t *testing.T) {
 // each other and the visible one is whichever renders last.
 func TestRouteHidesOtherPages(t *testing.T) {
 	context, mod := mountFixture(t)
-	for _, page := range []string{"sessions", "settings", "edit", "rdp", "hosts"} {
+	for _, page := range []string{"settings", "edit", "rdp", "hosts"} {
 		mod.route(page)
 		// The engine re-lays out the document on the next sync, which is what
 		// makes a hidden section actually disappear from the screen.
 		if err := context.Content().SyncHTML(); err != nil {
 			t.Fatalf("sync html: %v", err)
 		}
-		for _, other := range []string{"hosts", "sessions", "settings", "edit", "rdp"} {
+		for _, other := range []string{"hosts", "settings", "edit", "rdp"} {
 			shown := visible(mod.node(other + "-page"))
 			if other == page && !shown {
 				t.Fatalf("page %q is not visible after routing to it", other)
@@ -202,11 +187,11 @@ func TestRouteHidesOtherPages(t *testing.T) {
 func TestDesktopLayoutUsesSideNavigation(t *testing.T) {
 	context, mod := mountFixtureSize(t, 1024, 700)
 	nav, ok := mod.node("sidebar").Bounds()
-	if !ok || nav.X != 0 || nav.Y != 0 || nav.Width != 180 || nav.Height != 700 {
+	if !ok || nav.X != 0 || nav.Y != 40 || nav.Width != 222 || nav.Height != 660 {
 		t.Fatalf("desktop navigation bounds = %+v, ok=%t", nav, ok)
 	}
 	page, ok := mod.node("hosts-page").Bounds()
-	if !ok || page.X != 180 || page.Y != 0 || page.Width != 844 || page.Height != 700 {
+	if !ok || page.X != 222 || page.Y != 40 || page.Width != 802 || page.Height != 660 {
 		t.Fatalf("desktop content bounds = %+v, ok=%t", page, ok)
 	}
 	mod.route("rdp")
@@ -214,7 +199,7 @@ func TestDesktopLayoutUsesSideNavigation(t *testing.T) {
 		t.Fatalf("sync remote page: %v", err)
 	}
 	remote, ok := mod.node("rdp-page").Bounds()
-	if !ok || remote.X != 0 || remote.Width != 1024 || remote.Height != 700 {
+	if !ok || remote.X != 0 || remote.Width != 1024 || remote.Height != 660 || visible(mod.node("sidebar")) || visible(mod.node("sidebar-toggle")) {
 		t.Fatalf("remote desktop bounds = %+v, ok=%t", remote, ok)
 	}
 }
@@ -271,78 +256,6 @@ func TestLibraryGroupsTrackHostEdits(t *testing.T) {
 	}
 }
 
-func TestSessionListVisibilityTracksAvailableSession(t *testing.T) {
-	for _, width := range []int{420, 840, 1024} {
-		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			context, mod := mountFixtureSize(t, width, 700)
-			host := store.Host{ID: "office", Name: "Office", Address: "10.0.0.7", Port: 3389, User: "alice", Password: "secret"}
-			if err := mod.vault.SaveHost(host); err != nil {
-				t.Fatal(err)
-			}
-			mod.route("sessions")
-			for _, state := range []struct {
-				name, selected string
-				connected      bool
-				wantCard       bool
-			}{
-				{name: "empty"},
-				{name: "connected", selected: host.ID, connected: true, wantCard: true},
-				{name: "disconnected", selected: host.ID, wantCard: true},
-				{name: "missing host", selected: "missing"},
-				{name: "cleared"},
-			} {
-				mod.selected, mod.connected = state.selected, state.connected
-				mod.renderLists()
-				if err := context.Content().SyncHTML(); err != nil {
-					t.Fatal(err)
-				}
-				card, _ := mod.root.FindByID("session-" + host.ID)
-				if visible(card) != state.wantCard {
-					t.Fatalf("%s: session card visible = %t", state.name, visible(card))
-				}
-				if visible(mod.node("sessions-empty")) == state.wantCard {
-					t.Fatalf("%s: empty state must appear only when no card exists", state.name)
-				}
-				for _, id := range []string{"close-all", "session-count"} {
-					if visible(mod.node(id)) != state.connected {
-						t.Fatalf("%s: %s visible = %t", state.name, id, visible(mod.node(id)))
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestCardActionsFollowSelectedLanguage(t *testing.T) {
-	context, mod := mountFixture(t)
-	host := store.Host{ID: "office", Name: "Office", Address: "10.0.0.7", Port: 3389, User: "alice", Password: "secret"}
-	if err := mod.vault.SaveHost(host); err != nil {
-		t.Fatal(err)
-	}
-	mod.selected = host.ID
-	for _, language := range []string{"en", "ja", "zh-TW", "zh-CN"} {
-		mod.setLanguage(language)
-		root, err := context.Content().HTMLRoot(context.Content().Root())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for id, key := range map[string]string{"close:office": "断开", "edit:office": "编辑", "favorite:office": "收藏"} {
-			node, ok := root.FindByID(id)
-			if !ok {
-				t.Fatalf("missing action %s", id)
-			}
-			markup, err := node.Serialize()
-			label := `aria-label="` + mod.tr(key) + `"`
-			if id == "close:office" {
-				label = ">" + mod.tr(key) + "</button>"
-			}
-			if err != nil || !strings.Contains(markup, label) {
-				t.Fatalf("%s: action %s = %q, err=%v", language, id, markup, err)
-			}
-		}
-	}
-}
-
 // Saving a host through the UI must persist it and return to the host list.
 func TestSaveHostThroughUI(t *testing.T) {
 	context, mod := mountFixture(t)
@@ -353,6 +266,8 @@ func TestSaveHostThroughUI(t *testing.T) {
 	mod.fields["password"] = "secret"
 	mod.fields["port"] = "3389"
 	mod.click(context, "quality-smooth")
+	mod.click(context, "rdp-graphics-bitmap")
+	mod.click(context, "rdp-effects-enabled")
 	mod.save(context)
 
 	hosts := mod.vault.Snapshot().Hosts
@@ -368,12 +283,20 @@ func TestSaveHostThroughUI(t *testing.T) {
 	if mod.fields["password"] != "" {
 		t.Fatal("password stayed in memory after saving")
 	}
-	if hosts[0].Quality != "smooth" {
-		t.Fatal("selected picture quality was not saved")
+	if hosts[0].Quality != "smooth" || !hosts[0].RDPBitmapOnly || hosts[0].RDPEffects != string(rdpclient.EffectsEnabled) {
+		t.Fatal("selected RDP display settings were not saved")
 	}
 	mod.edit(context, hosts[0].ID)
-	if selected, _ := attribute(context, "quality-smooth", "aria-pressed"); selected != "true" {
-		t.Fatal("reopening host did not restore selected picture quality")
+	for _, id := range []string{"quality-smooth", "rdp-graphics-bitmap", "rdp-effects-enabled"} {
+		if selected, _ := attribute(context, id, "aria-pressed"); selected != "true" {
+			t.Fatalf("reopening host did not restore %s", id)
+		}
+	}
+	client := &clipboardConfigClient{remoteClient: mod.client}
+	mod.client = client
+	mod.connect(hosts[0])
+	if !client.config.RDPBitmapOnly || client.config.RDPEffects != rdpclient.EffectsEnabled {
+		t.Fatal("connection did not receive the saved RDP graphics settings")
 	}
 }
 
@@ -442,95 +365,14 @@ func TestDeleteSelectedHost(t *testing.T) {
 	host := mod.vault.Snapshot().Hosts[0]
 
 	mod.edit(context, host.ID)
-	mod.selected = host.ID
+	mod.libraryHost = host.ID
 	mod.requestConfirm("delete", "删除这台主机？", "本机会移除主机及其登录凭据。")
 	mod.confirmed(context)
 	if hosts := mod.vault.Snapshot().Hosts; len(hosts) != 0 {
 		t.Fatalf("host survived deletion: %+v", hosts)
 	}
-	if mod.selected != "" {
-		t.Fatalf("selection survived deletion: %q", mod.selected)
-	}
-}
-
-func TestDisconnectReturnsToSessionsAndLeavesFullscreen(t *testing.T) {
-	context, mod := mountFixture(t)
-	toggles := 0
-	mod.host = &module.Host{ToggleFullscreen: func() { toggles++ }}
-	mod.route("rdp")
-	mod.fullscreen = true
-	mod.connected = true
-	mod.pressed[0] = true
-	mod.click(context, "rdp-close")
-	mod.click(context, "confirm-ok")
-	if mod.page != "sessions" || mod.fullscreen || mod.connected || mod.pressed[0] {
-		t.Fatalf("disconnect left page=%q fullscreen=%t connected=%t pressed=%v", mod.page, mod.fullscreen, mod.connected, mod.pressed)
-	}
-	if toggles != 1 || visible(mod.node("rdp-page")) || visible(mod.node("confirm-modal")) {
-		t.Fatal("disconnect did not leave fullscreen and close the remote page/modal")
-	}
-	if mod.client.Status().State != rdpclient.StateClosed {
-		t.Fatal("disconnect left client open")
-	}
-}
-
-func TestWindowCloseDisconnectsSessionAndKeepsAppOpen(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		page       string
-		connected  bool
-		fullscreen bool
-	}{
-		{name: "remote desktop", page: "rdp", connected: true},
-		{name: "fullscreen", page: "rdp", connected: true, fullscreen: true},
-		{name: "connection overlay", page: "rdp"},
-		{name: "background session", page: "hosts", connected: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var closeRequested func() bool
-			renders, toggles := 0, 0
-			host := &module.Host{
-				OnCloseRequested: func(f func() bool) { closeRequested = f },
-				RequestRender:    func() { renders++ },
-				ToggleFullscreen: func() { toggles++ },
-			}
-			context, mod, runtime, _ := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
-			if closeRequested == nil {
-				t.Fatal("window close handler was not installed")
-			}
-			if !closeRequested() || mod.client.Status().State != rdpclient.StateIdle {
-				t.Fatal("window close without a session must allow normal application exit")
-			}
-			mod.route(tc.page)
-			mod.connected, mod.fullscreen = tc.connected, tc.fullscreen
-			mod.pressed = [3]bool{true, true, true}
-			mod.requestConfirm("disconnect", "断开连接？", "远程桌面会话将关闭，未保存的工作可能丢失。")
-			renders = 0
-			if closeRequested() {
-				t.Fatal("closing a session allowed the application to exit")
-			}
-			if mod.client.Status().State != rdpclient.StateClosed || mod.connected || mod.pressed != [3]bool{} {
-				t.Fatal("window close did not release the session and its input state")
-			}
-			if mod.page != "sessions" || mod.fullscreen || mod.confirm != "" || visible(mod.node("confirm-modal")) {
-				t.Fatal("window close did not return to the session list and dismiss overlays")
-			}
-			if renders == 0 || (toggles == 1) != tc.fullscreen {
-				t.Fatalf("window close: renders=%d fullscreen toggles=%d", renders, toggles)
-			}
-			if err := runtime.Update(1.0 / 60); err != nil {
-				t.Fatal(err)
-			}
-			if err := context.Content().SyncHTML(); err != nil {
-				t.Fatal(err)
-			}
-			if !visible(mod.node("sessions-page")) || visible(mod.node("rdp-page")) {
-				t.Fatal("session list was not shown after window close")
-			}
-			if !closeRequested() {
-				t.Fatal("second window close without a session must allow application exit")
-			}
-		})
+	if mod.libraryHost != "" {
+		t.Fatalf("selection survived deletion: %q", mod.libraryHost)
 	}
 }
 
@@ -843,7 +685,9 @@ func TestRemoteInputReceivesKeyboardFocusWithoutPaintingCaret(t *testing.T) {
 // remote image clears the textarea's focus later in that same frame.
 func TestRemoteKeyboardSurvivesStageClick(t *testing.T) {
 	context, mod, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
-	mod.route("rdp")
+	tab := &connectionTab{selected: "desktop", client: rdpclient.New(nil), frame: &frameTexture{}}
+	mod.tabs = []*connectionTab{tab}
+	mod.activateTab(tab)
 	mod.hide("rdp-overlay", true)
 	if err := context.Content().SyncHTML(); err != nil {
 		t.Fatal(err)
@@ -909,7 +753,7 @@ func TestRemoteKeyboardSurvivesStageClick(t *testing.T) {
 	world.AdvanceMessages()
 
 	// A confirmation keeps local keyboard focus until it is dismissed.
-	mod.click(context, "rdp-close")
+	mod.click(context, "close:"+tab.selected)
 	if err := context.Content().SyncHTML(); err != nil {
 		t.Fatal(err)
 	}
@@ -1048,19 +892,85 @@ func TestRuntimeMessagesDriveThePage(t *testing.T) {
 	}
 }
 
-func TestHostAndSessionRowsActivateOnDoubleClick(t *testing.T) {
-	var opened []string
-	var activated []string
-	launcher := &platform.DesktopWindow{OpenSession: func(w *platform.DesktopWindow) {
-		opened = append(opened, w.Host.ID)
-		w.Activate = func() { activated = append(activated, w.ID) }
-	}}
+func TestTitlebarWindowControls(t *testing.T) {
+	for _, width := range []int{420, 1024} {
+		c, m := mountFixtureSize(t, width, 700)
+		m.configureWindowControls("darwin")
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+		if visible(m.node("window-controls")) {
+			t.Fatal("custom window controls overlap the AppKit buttons")
+		}
+		bar, _ := m.node("titlebar").Bounds()
+		tabs, _ := m.node("tab-list").Bounds()
+		add, _ := m.node("new-tab").Bounds()
+		home, _ := m.node("nav-home").Bounds()
+		if home.X < bar.X+82 || home.Width == 0 || tabs.X < home.X+home.Width || add.X < tabs.X+tabs.Width {
+			t.Fatalf("width %d: titlebar controls out of order: home=%+v picker=%+v tabs=%+v", width, home, add, tabs)
+		}
+		m.click(c, "new-tab")
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+		if !visible(m.node("picker-empty")) || m.page != "hosts" {
+			t.Fatal("the empty connection menu should stay on the host list")
+		}
+		m.click(c, "picker-dismiss")
+		m.click(c, "add-host")
+		if m.picker != nil || m.page != "edit" {
+			t.Fatal("the sidebar add button must open the host editor")
+		}
+	}
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			var actions []string
+			host := &module.Host{
+				RequestClose:   func() { actions = append(actions, "close") },
+				Minimize:       func() { actions = append(actions, "minimize") },
+				ToggleMaximize: func() { actions = append(actions, "maximize") },
+			}
+			c, m, runtime, _ := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
+			m.configureWindowControls(platform)
+			if err := c.Content().SyncHTML(); err != nil {
+				t.Fatal(err)
+			}
+			bar, _ := m.node("titlebar").Bounds()
+			order := []string{"minimize", "maximize", "close"}
+			var right float32
+			for _, action := range order {
+				id := "window-" + action
+				button, ok := m.node(id).Bounds()
+				if !ok || button.Width <= 0 || button.X < right {
+					t.Fatalf("misplaced %s button: %+v", action, button)
+				}
+				right = button.X + button.Width
+				if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: c.Content().Root(), ID: id, Kind: htmlui.EventClick}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if right != bar.X+bar.Width {
+				t.Fatalf("controls end at %v, titlebar is %+v", right, bar)
+			}
+			if !slices.Equal(actions, order) {
+				t.Fatalf("window actions = %v, want %v", actions, order)
+			}
+		})
+	}
+}
+
+func TestHostSelectionAndConnectionTabs(t *testing.T) {
+	launcher := &platform.DesktopWindow{}
 	host := &module.Host{RequestRender: func() {}}
 	unbind := launcher.Bind(host)
 	defer unbind()
 	context, mod, runtime, world := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
 	for _, id := range []string{"office", "workshop"} {
-		if err := mod.vault.SaveHost(store.Host{ID: id, Name: id, Address: "localhost", Port: 3389, User: "alice", Password: "test-password"}); err != nil {
+		group := ""
+		if id == "office" {
+			group = "Work:办公室"
+		}
+		if err := mod.vault.SaveHost(store.Host{ID: id, Name: id, Group: group, Address: "localhost", Port: 3389, User: "alice", Password: "test-password"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1113,59 +1023,142 @@ func TestHostAndSessionRowsActivateOnDoubleClick(t *testing.T) {
 
 	click("connect:office")
 	click("connect:workshop")
-	if len(opened) != 0 {
-		t.Fatalf("single clicks on different rows opened %v", opened)
+	if len(mod.tabs) != 0 || mod.libraryHost != "workshop" {
+		t.Fatal("single click should select the second host without opening a connection")
+	}
+	detailNode, _ := htmlui.NodeByID(world, context.Content().Root(), "detail-name")
+	if details, _ := detailNode.Serialize(); !strings.Contains(details, ">workshop<") {
+		t.Fatal(details)
 	}
 	click("connect:workshop")
-	if len(opened) != 1 || opened[0] != "workshop" {
-		t.Fatalf("double click opened %v, want workshop once", opened)
+	if len(mod.tabs) != 1 || mod.selected != "workshop" {
+		t.Fatal("double click did not open one tab")
 	}
-
-	click("favorite:office")
-	record, _ := mod.findHost("office")
-	if !record.Favorite {
-		t.Fatal("single click did not favorite the host")
+	first := mod.connectionTab
+	tab, _ := mod.root.FindByID("tab-item:workshop")
+	tabBounds, _ := tab.Bounds()
+	addBounds, _ := mod.node("new-tab").Bounds()
+	if addBounds.X < tabBounds.X+tabBounds.Width {
+		t.Fatalf("new-tab button overlaps or precedes the tab: button=%+v tab=%+v", addBounds, tabBounds)
 	}
-	click("edit:office")
-	if mod.page != "edit" || mod.draft.ID != "office" {
-		t.Fatal("single click did not edit the host")
+	click("new-tab")
+	if mod.picker == nil || mod.page != "rdp" || visible(mod.node("sidebar")) {
+		t.Fatal("the titlebar picker must open over the remote session")
+	}
+	if item, ok := mod.root.FindByID("pick-host:office"); ok && visible(item) {
+		t.Fatal("group member appeared in the top-level menu")
+	}
+	click("pick-group:Work:办公室")
+	click("pick-host:office")
+	if len(mod.tabs) != 2 || mod.selected != "office" {
+		t.Fatal("second host did not get a separate tab")
+	}
+	second := mod.connectionTab
+	if first.badgeColor == second.badgeColor || !slices.Contains(badgeColors, first.badgeColor) || !slices.Contains(badgeColors, second.badgeColor) {
+		t.Fatalf("expected two different badge colors, got %q and %q", first.badgeColor, second.badgeColor)
+	}
+	checkBadge := func(id, initial, color string) {
+		t.Helper()
+		tab, _ := htmlui.NodeByID(world, context.Content().Root(), "tab:"+id)
+		badge, _ := tab.FindByID("tab-initial")
+		markup, err := badge.Serialize()
+		style, _ := badge.Attribute("style")
+		if err != nil || !strings.Contains(markup, ">"+initial+"<") || style != "background-color:"+color {
+			t.Fatalf("tab %s badge = %s, want %s on %s", id, markup, initial, color)
+		}
+	}
+	firstColor := first.badgeColor
+	checkBadge("workshop", "W", firstColor)
+	checkBadge("office", "O", second.badgeColor)
+	click("tab:workshop")
+	if mod.connectionTab != first || first.client == second.client || first.frame == second.frame {
+		t.Fatal("switched to the wrong connection or framebuffer")
+	}
+	click("nav-home")
+	click("detail-edit")
+	if mod.page != "edit" || mod.draft.ID != "workshop" {
+		t.Fatal("edit must use the selected host")
 	}
 	click("edit-cancel")
+	click("new-tab")
+	click("pick-host:workshop")
+	if len(mod.tabs) != 2 || mod.connectionTab != first {
+		t.Fatal("reopening a host duplicated the connection")
+	}
+	hostRecord, _ := mod.findHost("workshop")
+	for _, rename := range []struct{ name, initial string }{{"测试主机", "测"}, {"e\u0301quipe", "E\u0301"}} {
+		hostRecord.Name = rename.name
+		if err := mod.vault.SaveHost(hostRecord); err != nil {
+			t.Fatal(err)
+		}
+		mod.renderLists()
+		checkBadge("workshop", rename.initial, firstColor)
+	}
+	click("close:office")
+	click("confirm-ok")
+	if len(mod.tabs) != 1 || mod.connectionTab != first {
+		t.Fatal("closing a background tab disturbed the active connection")
+	}
+	click("close:workshop")
+	click("confirm-ok")
+	if mod.page != "hosts" || len(mod.tabs) != 0 {
+		t.Fatal("closing the last tab should return to host details")
+	}
+}
 
-	frame()
-	control, ok := context.Content().HTMLControl(context.Content().Root(), "connect:office")
-	if !ok {
-		t.Fatal("could not find the host button")
+func TestHostEditorLoadsSelectedHostFields(t *testing.T) {
+	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	for _, host := range []store.Host{
+		{ID: "office", Name: "Office", Group: "Work", Address: "office.local", Port: 3389, User: "alice", Password: "test-password"},
+		{ID: "phone", Name: "Phone", Protocol: store.Android, Address: "phone-serial"},
+	} {
+		if err := m.vault.SaveHost(host); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !context.Content().Focus(control) {
-		t.Fatal("could not focus the host button")
+	m.renderLists()
+	root := c.Content().Root()
+	click := func(id string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: root, ID: id, Kind: htmlui.EventClick}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	frame()
-	state.PressKey(input.KeyEnter)
-	frame()
-	frame()
-	if len(opened) != 2 || opened[1] != "office" {
-		t.Fatalf("keyboard activation opened %v, want workshop then office", opened)
+	field := func(id, want string) ecs.Entity {
+		t.Helper()
+		control, ok := c.Content().HTMLControl(root, id)
+		if !ok {
+			t.Fatalf("missing control %s", id)
+		}
+		if got := htmlui.ControlValue(world, control); got != want {
+			t.Errorf("%s = %q, want %q", id, got, want)
+		}
+		return control
 	}
-	state.ReleaseKey(input.KeyEnter)
-	frame()
 
-	mod.openHost("office", true)
-	click("nav-sessions")
-	first, second := mod.sessionWindows[1].ID, mod.sessionWindows[2].ID
-	click("session-window:" + first)
-	click("session-window:" + second)
-	if len(activated) != 0 {
-		t.Fatalf("single clicks on different sessions activated %v", activated)
+	click("detail-edit")
+	name := field("field-name", "Office")
+	if err := runtime.Update(0); err != nil {
+		t.Fatal(err)
 	}
-	click("session-window:" + second)
-	if len(activated) != 1 || activated[0] != second || len(opened) != 3 {
-		t.Fatalf("double click activated %v, want only %s (opened hosts %v)", activated, second, opened)
+	if !c.Content().SetControlValue(name, "Unsaved name") {
+		t.Fatal("could not change the name field")
 	}
-	click("close:" + first)
-	if mod.confirm != "close:"+first || len(activated) != 1 {
-		t.Fatalf("disconnect click set confirmation %q and activated %v", mod.confirm, activated)
+	click("edit-back")
+	m.activateRow(c, module.Input{HTMLID: "connect:phone", Event: scene.InputEvent{Device: input.PointerDeviceMouse}}, time.Time{})
+	click("detail-edit")
+	field("field-name", "Phone")
+	field("field-group", "")
+	field("field-adb", "phone-serial")
+	if bounds, ok := m.node("android-refresh").Bounds(); !ok || bounds.Width > 80 {
+		t.Errorf("expected a compact ADB refresh button, got bounds %+v", bounds)
 	}
+	click("edit-cancel")
+	click("add-host")
+	field("field-name", "")
 }
 
 func TestHostFormTogglesTrackTheDraft(t *testing.T) {

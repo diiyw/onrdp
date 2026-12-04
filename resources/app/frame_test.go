@@ -47,14 +47,15 @@ func (d *frameDriver) Destroy() {}
 
 func TestFrameUploadReusesMemoryAndConsumesBorrowedPixels(t *testing.T) {
 	driver := &frameDriver{}
-	if err := render.Install(driver); err != nil {
+	device, err := render.NewDevice(driver)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(render.Uninstall)
+	t.Cleanup(device.Destroy)
 	f := &frameTexture{}
 	defer f.Dispose()
 	f.Apply(nil, 64, 64, 1)
-	if !f.texture.RenderHandle().Valid() {
+	if !f.texture.RenderHandleFor(device).Valid() {
 		t.Fatal("texture was not uploaded")
 	}
 	var regions [rdpclient.MaxFrameRegions]rdpclient.Region
@@ -98,14 +99,15 @@ func TestFrameUploadReusesMemoryAndConsumesBorrowedPixels(t *testing.T) {
 
 func TestFrameResizeReleasesOldTextureAndOversizedPixels(t *testing.T) {
 	driver := &frameDriver{}
-	if err := render.Install(driver); err != nil {
+	device, err := render.NewDevice(driver)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(render.Uninstall)
+	t.Cleanup(device.Destroy)
 	f := &frameTexture{}
 	defer f.Dispose()
 	f.Apply(nil, 64, 64, 1)
-	f.texture.RenderHandle()
+	f.texture.RenderHandleFor(device)
 	old := f.texture
 	f.Apply(nil, 8, 8, 2)
 	if old.Valid() || driver.destroyed != 1 || cap(f.buffer) != 8*8*4 {

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -14,56 +15,77 @@ import (
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
 	htmlui "github.com/onix-engine/onix/ui/html"
+	"onrdp/internal/authenticator"
 	"onrdp/internal/i18n"
 	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/rustdesk"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
+	"onrdp/internal/update"
 )
 
-// Mod is the single screen of the app: an address book, a session list and the
-// remote desktop surface itself.
+type connectionTab struct {
+	detached           *fullscreenSession
+	target             renderTarget
+	badgeColor         string
+	client             remoteClient
+	frame              *frameTexture
+	selected           string
+	statusLine         string
+	status             rdpclient.Snapshot
+	sessionQuality     rdpclient.Quality
+	toolbar            tabToolbar
+	mirror             *androidMirror
+	ssh                *sshTerminal
+	reconnectRequested bool
+}
+
+// Mod owns the address book and the shared window displaying the active tab.
 type Mod struct {
-	toastUntil     time.Time
-	fields         map[string]string
-	nodes          map[string]module.HTMLNode
-	vault          *store.Vault
-	client         remoteClient
-	frame          *frameTexture
-	frameReady     bool
-	nextPreview    time.Time
-	root           module.HTMLNode
-	host           *module.Host
-	confirm        string
-	language       string
-	selected       string
-	query          string
-	page           string
-	draft          store.Host
-	listSignature  string
-	lastRowClick   rowClick
-	statusLine     string
-	status         rdpclient.Snapshot
-	sessionQuality rdpclient.Quality
-	remoteX        int
-	remoteY        int
-	elapsed        float32
-	groupFilter    string
-	favoriteOnly   bool
-	connected      bool
-	pressed        [3]bool
-	heldKeys       []rdpclient.Key
-	dragging       bool
-	dirty          bool
-	focusInput     bool
-	focusHostName  bool
-	fullscreen     bool
-	toolbar        floatingToolbar
-	window         *platform.DesktopWindow
-	sessionWindows []*platform.DesktopWindow
-	android        androidPicker
-	mirror         *androidMirror
+	*connectionTab
+	library               connectionTab
+	tabs                  []*connectionTab
+	resumeTab             *connectionTab
+	libraryHost           string
+	picker                *hostPicker
+	sidebarCollapsed      bool
+	images                *htmlui.Images
+	toastUntil            time.Time
+	fields                map[string]string
+	pendingHostFields     map[string]struct{}
+	nodes                 map[string]module.HTMLNode
+	vault                 *store.Vault
+	root                  module.HTMLNode
+	host                  *module.Host
+	confirm               string
+	language              string
+	query                 string
+	page                  string
+	draft                 store.Host
+	listDirty             bool
+	revealTab             bool
+	lastRowClick          rowClick
+	remoteX               int
+	remoteY               int
+	elapsed               float32
+	groupFilter           string
+	pressed               [3]bool
+	heldKeys              []rdpclient.Key
+	dirty                 bool
+	focusInput            bool
+	focusHostName         bool
+	fullscreen            bool
+	floatingToolbar       floatingToolbar
+	window                *platform.DesktopWindow
+	android               androidPicker
+	sshHostKeyDir         string
+	sshCopyMenu           bool
+	sshAuthenticatorDraft *authenticator.Token
+	sshAuthDialog         *sshAuthDialog
+	updates               appUpdate
+	sshOTPPromptsDraft    string
+	mcp                   mcpSettings
 }
 
 type rowClick struct {
@@ -100,32 +122,42 @@ func (m *Mod) Install(c *module.Context) error {
 	if err != nil {
 		return err
 	}
+	m.connectionTab = &m.library
 	m.host = c.Host()
-	m.window = platform.WindowFor(m.host)
+	m.window = platform.MountingWindow(m.host)
+	session := pendingFullscreen[m.window]
+	delete(pendingFullscreen, m.window)
 	m.nodes = make(map[string]module.HTMLNode)
 
 	if m.host != nil {
 		m.hide("rdp-fullscreen", m.host.ToggleFullscreen == nil)
-		if m.host.OnCloseRequested != nil {
-			m.host.OnCloseRequested(m.closeRequested)
+		if m.window != nil {
+			m.configureWindowControls(runtime.GOOS)
+		}
+		if m.host.SetWindowDragRegion != nil {
+			m.host.SetWindowDragRegion(m.titleDragRegion)
 		}
 	}
 	m.fields = make(map[string]string)
 	m.language = i18n.Resolve("", platform.SystemLocale())
 	m.localize()
 
-	dir, key, keyErr := platform.Storage()
-	if keyErr != nil {
-		m.showFatal(keyErr)
-		m.publishSessionState(rdpclient.StateClosed)
-		return nil
-	}
-	m.vault, err = store.Open(dir, key)
-	clear(key)
-	if err != nil {
-		m.showFatal(err)
-		m.publishSessionState(rdpclient.StateClosed)
-		return nil
+	if session != nil {
+		m.vault = session.owner.vault
+		m.sshHostKeyDir = session.owner.sshHostKeyDir
+	} else {
+		dir, key, keyErr := platform.Storage()
+		if keyErr != nil {
+			m.showFatal(keyErr)
+			return nil
+		}
+		m.sshHostKeyDir = filepath.Join(dir, "ssh-host-keys")
+		m.vault, err = store.Open(dir, key)
+		clear(key)
+		if err != nil {
+			m.showFatal(err)
+			return nil
+		}
 	}
 	m.localize()
 	m.applyTheme(m.vault.Settings().DarkTheme)
@@ -135,6 +167,7 @@ func (m *Mod) Install(c *module.Context) error {
 	if surface, ok := c.Content().Get[htmlui.Surface](c.Content().Root()); ok && surface.Images != nil {
 		// Reuse the project provider for every non-framebuffer source so the
 		// bundled icons keep resolving through the scoped mod filesystem.
+		m.images = surface.Images
 		if previous, installed := surface.Images.Provider.(*frameTexture); installed {
 			m.frame = previous
 		} else {
@@ -142,53 +175,56 @@ func (m *Mod) Install(c *module.Context) error {
 			surface.Images.Provider = m.frame
 		}
 	}
-	if m.sessionLauncher() {
-		m.settings()
-		m.renderLists()
-		return nil
-	}
-	if m.sessionChild() {
-		m.window.ReadFrame = func(refresh bool) platform.SessionFrame {
-			if refresh {
-				m.host.Context.ActivateRender()
-				m.updateSessionFrame(c)
-			}
-			return m.sessionFrame()
+	if m.window != nil {
+		if err := c.Content().Insert(c.Content().Root(), platform.TextInputCaret{ControlID: "rdp-input", Bounds: m.sshCaretRect}); err != nil {
+			return err
 		}
-	}
-	if m.sessionChild() && m.window.Host.Protocol == store.Android {
-		m.startAndroidChild(c)
-		return nil
-	}
-	wake := func() {
-		if host := c.Host(); host != nil && host.RequestRender != nil {
-			host.RequestRender()
-		}
-	}
-	if m.sessionChild() && m.window.Host.Protocol == store.RustDesk && rustDeskSupported {
-		host := m.window.Host
-		m.client = newRustDeskClient(wake, host.RustDeskNetwork, host.RustDeskQuality)
-	} else {
-		m.client = rdpclient.New(wake)
-	}
-	if m.sessionChild() {
 		m.bindDesktopInput()
-		m.startSessionChild()
+		m.window.FullscreenAction = func() bool {
+			if m.window.IsSession() {
+				m.releaseMouseCapture()
+				m.window.Close()
+				return true
+			}
+			return m.window.OpenFullscreen != nil && m.detachTab()
+		}
 	} else {
 		platform.Register(platform.Hooks{
 			Language: func() string { return m.vault.Settings().Language },
-			Active: func() int {
-				if m.connected {
-					return 1
+			Active:   func() int { return len(m.tabs) },
+			Resume:   func() {}, Close: func() {
+				for _, tab := range m.tabs {
+					if tab.client != nil {
+						tab.client.Close()
+					}
 				}
-				return 0
 			},
-			Resume: func() {},
-			Close:  func() { m.client.Close() },
 		})
-		m.settings()
-		m.renderLists()
 	}
+	m.library.target.bind(m.host)
+	if session != nil {
+		tab := session.tab
+		tab.target.bind(m.host)
+		m.activateTab(tab)
+		m.setFullscreen(true)
+		m.node("shell").SetAttribute("data-session-window", "true")
+		toolbar := m.node("rdp-toolbar")
+		toolbar.Remove()
+		m.node("shell").Append(toolbar)
+		m.hide("titlebar", true)
+		m.revealTab = false
+		if h, ok := m.findHost(tab.selected); ok && m.host.SetWindowTitle != nil {
+			m.host.SetWindowTitle(h.Name + " · OnRDP")
+		}
+		return nil
+	}
+	if m.window != nil && m.host != nil && m.host.RequestRender != nil {
+		m.updates.client = update.New()
+	}
+	m.mountMCP()
+	m.route("hosts")
+	m.settings()
+	m.renderLists()
 	return nil
 }
 
@@ -201,21 +237,38 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	if m.vault == nil {
 		return nil
 	}
-	if m.window != nil && m.window.PendingTheme != nil {
-		m.applyTheme(*m.window.PendingTheme)
-		m.window.PendingTheme = nil
+	if tab := m.resumeTab; tab != nil {
+		m.resumeTab = nil
+		if slices.Contains(m.tabs, tab) && tab.detached == nil {
+			m.activateTab(tab)
+		}
 	}
 	m.syncAndroidDevices()
+	m.syncUpdates(time.Now())
+	if m.revealTab {
+		m.revealActiveTab(c)
+	}
+	if m.page == "edit" {
+		m.syncHostFields(c)
+	}
 	if m.page == "edit" && m.focusHostName {
 		if field, ok := c.Content().HTMLControl(c.Content().Root(), "field-name"); ok {
 			m.focusHostName = !c.Content().Focus(field)
 		}
 	}
-	if !m.sessionChild() && m.page != "rdp" {
+	if m.picker != nil {
+		if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
+			m.closeHostPicker()
+		}
+	} else if m.page != "rdp" {
 		m.launcherKeys(c)
 	}
 	host := c.Host()
 	if m.page == "rdp" {
+		if m.reconnectRequested && m.confirm == "" {
+			m.reconnectRequested = false
+			m.retryConnection()
+		}
 		if err := m.focusSessionInput(c); err != nil {
 			return err
 		}
@@ -224,14 +277,30 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	// throttle below deliberately does not gate the session flush: a dropped
 	// flush would leave the app idle with a stale picture.
 	if m.page == "rdp" {
+		if m.floatingToolbar.positioned {
+			m.layoutToolbar()
+		}
 		if m.mirror == nil {
 			m.syncResolution()
 		}
 		m.updateSessionFrame(c)
-		m.layoutToolbar()
 	}
-	if m.page == "sessions" {
-		m.updateSessionPreviews(c)
+	m.syncSSHAuthDialog(c)
+	for _, tab := range m.tabs {
+		if tab == m.connectionTab || tab.detached != nil {
+			continue
+		}
+		if tab.mirror != nil && tab.mirror.starting {
+			tab.startPendingMirror(m.vault.Settings().Clipboard, tab.target.wake)
+		}
+		if tab.ssh != nil {
+			tab.drainSSH()
+		}
+	}
+	if m.mcp.app != nil {
+		for range len(m.mcp.app.queue) {
+			(<-m.mcp.app.queue)(c)
+		}
 	}
 
 	m.elapsed += tick.Delta
@@ -249,7 +318,9 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	}
 	if m.dirty {
 		m.dirty = false
-		m.renderLists()
+		if m.listDirty && !m.window.IsSession() {
+			m.renderLists()
+		}
 		if m.page == "rdp" {
 			m.renderSession()
 		}
@@ -257,7 +328,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			host.RequestRender()
 		}
 	}
-	return nil
+	return m.syncToolbarTooltip(c)
 }
 
 // syncSession mirrors the connection status into the page and adopts remote
@@ -268,7 +339,7 @@ func (m *Mod) syncSession(c *module.Context) {
 	}
 	if text, ok := m.client.TakeClipboard(); ok {
 		if m.clipboardShared() && c.Host() != nil && c.Host().SetClipboardText != nil {
-			c.Host().SetClipboardText(text)
+			c.Host().SetClipboardText(text, nil)
 		}
 		m.dirty = true
 	}
@@ -277,10 +348,6 @@ func (m *Mod) syncSession(c *module.Context) {
 		m.dirty = true
 	}
 	m.status = status
-	if status.State != rdpclient.StateConnected {
-		m.frameReady = false
-	}
-	m.publishSessionState(status.State)
 	line := m.statusText(status)
 	if line != m.statusLine {
 		m.statusLine = line
@@ -324,23 +391,31 @@ func (m *Mod) statusText(status rdpclient.Snapshot) string {
 }
 
 func (m *Mod) route(page string) {
+	m.closeHostPicker()
 	m.lastRowClick = rowClick{}
-	m.toolbar.dragging = false
-	m.hide("rdp-tooltip", true)
+	m.hideToolbarTooltip()
 	if m.page == "rdp" && page != "rdp" {
 		m.releaseDesktopInput()
-		if m.fullscreen {
-			m.toggleFullscreen()
-		}
+	}
+	if page != "rdp" && m.connectionTab != &m.library {
+		m.useTab(&m.library)
 	}
 	m.page = page
-	m.nextPreview = time.Time{}
 	m.focusHostName = page == "edit"
 	m.focusInput = page == "rdp"
-	for _, p := range []string{"hosts", "sessions", "settings", "edit", "rdp"} {
+	for _, p := range []string{"hosts", "settings", "edit", "rdp"} {
 		m.hide(p+"-page", p != page)
 	}
-	m.hide("sidebar", page == "rdp")
+	m.layoutSidebar()
+	if page == "hosts" {
+		m.node("nav-home").SetAttribute("aria-current", "page")
+	} else {
+		m.node("nav-home").RemoveAttribute("aria-current")
+	}
+	m.hide("rdp-toolbar", page != "rdp")
+	m.updateInputControl()
+	m.renderToolbar()
+	m.listDirty = true
 	m.dirty = true
 }
 
@@ -364,14 +439,10 @@ func (m *Mod) renderSources(hosts []store.Host) {
 		m.groupFilter = ""
 	}
 	inLibrary := m.page == "hosts" || m.page == "edit"
-	selectSource(m.node("nav-hosts"), inLibrary && !m.favoriteOnly && m.groupFilter == "")
-	selectSource(m.node("nav-favorites"), inLibrary && m.favoriteOnly)
-	selectSource(m.node("nav-sessions"), m.page == "sessions")
+	selectSource(m.node("nav-hosts"), inLibrary && m.groupFilter == "")
 	selectSource(m.node("nav-settings"), m.page == "settings")
 	title := m.groupFilter
-	if m.favoriteOnly {
-		title = m.tr("已收藏")
-	} else if title == "" {
+	if title == "" {
 		title = m.tr("全部主机")
 	}
 	m.text("collection-title", title)
@@ -423,281 +494,43 @@ func setID(root module.HTMLNode, id, next string) {
 	}
 }
 
-func (m *Mod) renderLists() {
-	if m.vault == nil {
-		return
-	}
-	data := m.vault.Snapshot()
-	var signature strings.Builder
-	fmt.Fprintf(&signature, "%q/%q/%q/%t/", m.page, m.query, m.groupFilter, m.favoriteOnly)
-	for _, h := range data.Hosts {
-		fmt.Fprintf(&signature, "%q:%q:%q:%q:%q:%d:%t:%q:%q:%d:%d/", h.ID, h.Name, h.Address, h.User, h.Domain, h.Port, h.Favorite, h.Group, h.Protocol, h.Width, h.Height)
-	}
-	fmt.Fprintf(&signature, "%s:%s:%t/", m.statusLine, m.selected, m.connected)
-	connected := 0
-	if m.connected {
-		connected = 1
-	}
-	activeByHost := make(map[string]rdpclient.State)
-	for _, session := range m.sessionWindows {
-		state := session.State
-		fmt.Fprintf(&signature, "%s:%d:%v/", session.ID, state, session.Decoder)
-		if state == rdpclient.StateConnecting || state == rdpclient.StateConnected {
-			connected++
-			activeByHost[session.Host.ID] = max(state, activeByHost[session.Host.ID])
-		}
-	}
-	next := signature.String()
-	if next == m.listSignature {
-		return
-	}
-	m.listSignature = next
-	m.renderSources(data.Hosts)
-
-	m.text("active-count", m.tr("暂无连接"))
-	m.class("active-dot", "status-dot")
-	if connected > 0 {
-		m.text("active-count", m.tr("%d 个连接中", connected))
-		m.class("active-dot", "status-dot live")
-	}
-	sessionCount := connected
-	if m.sessionLauncher() {
-		sessionCount = len(m.sessionWindows)
-	}
-	m.text("session-count", strconv.Itoa(sessionCount))
-	m.hide("session-count", sessionCount == 0)
-	m.text("session-summary", m.tr("连接过的桌面会显示在这里"))
-	if m.sessionLauncher() {
-		m.text("session-summary", m.tr("打开的远程桌面会显示在这里"))
-	} else if m.selected != "" {
-		if h, ok := m.findHost(m.selected); ok {
-			m.text("session-summary", m.tr("%d 个连接中 · %s", connected, h.Name))
-		}
-	}
-
-	list := m.node("host-list")
-	list.Clear()
-	hosts := data.Hosts
-	slices.SortStableFunc(hosts, func(a, b store.Host) int {
-		if a.Favorite != b.Favorite {
-			if a.Favorite {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	count := 0
-	for _, h := range hosts {
-		if (m.favoriteOnly && !h.Favorite) || (m.groupFilter != "" && h.Group != m.groupFilter) {
-			continue
-		}
-		if m.query != "" && !strings.Contains(strings.ToLower(h.Name+" "+h.Address+" "+h.Group), strings.ToLower(m.query)) {
-			continue
-		}
-		count++
-		card := m.node("host-template").Clone()
-		card.SetAttribute("id", "host-"+h.ID)
-		setNode(card, "host-name", h.Name)
-
-		meta := h.Group
-		if meta == "" {
-			meta = m.tr("未分组")
-		}
-		switch h.Protocol {
-		case store.VNC:
-			setNode(card, "host-address", h.Endpoint())
-			setNode(card, "host-detail", "VNC")
-		case store.RustDesk:
-			setNode(card, "host-address", h.Address)
-			setNode(card, "host-detail", "RustDesk")
-		case store.Android:
-			setNode(card, "host-address", h.Address)
-			setNode(card, "host-detail", "Android")
-			if icon, ok := card.FindByID("host-device"); ok {
-				icon.SetAttribute("src", "icons/device-mobile.svg")
-			}
-		default:
-			setNode(card, "host-address", h.User+"@"+h.Endpoint())
-			width, height := h.Resolution()
-			setNode(card, "host-detail", fmt.Sprintf("RDP · %d × %d", width, height))
-		}
-		setNode(card, "host-meta", meta)
-		stateLabel := ""
-		if h.ID == m.selected && m.connected {
-			stateLabel = m.tr("已连接")
-		}
-		if state, ok := activeByHost[h.ID]; ok {
-			stateLabel = m.statusText(rdpclient.Snapshot{State: state})
-		}
-		if label, ok := card.FindByID("host-state"); ok && stateLabel != "" {
-			label.SetText(stateLabel)
-			label.SetHidden(false)
-		}
-		if button, ok := card.FindByID("host-favorite"); ok {
-			label := m.tr("收藏")
-			if h.Favorite {
-				label = m.tr("已收藏")
-			}
-			button.SetAttribute("aria-pressed", strconv.FormatBool(h.Favorite))
-			button.SetAttribute("aria-label", label)
-			button.SetAttribute("title", label)
-		}
-		if button, ok := card.FindByID("host-edit"); ok {
-			button.SetAttribute("aria-label", m.tr("编辑"))
-			button.SetAttribute("title", m.tr("编辑"))
-		}
-		setID(card, "host-connect", "connect:"+h.ID)
-		if n, ok := card.FindByID("connect:" + h.ID); ok {
-			n.SetAttribute("aria-label", m.tr("连接 %s", h.Name))
-		}
-		setID(card, "host-edit", "edit:"+h.ID)
-		setID(card, "host-favorite", "favorite:"+h.ID)
-		list.Append(card)
-	}
-	m.text("host-count", m.tr("%d 台主机", count))
-	m.hide("hosts-empty", count != 0)
-	filtered := m.query != "" || m.favoriteOnly || m.groupFilter != ""
-	m.hide("empty-add", filtered)
-	if filtered {
-		m.text("empty-title", m.tr("没有找到主机"))
-		m.text("empty-description", m.tr("试试其他关键词，或切换到全部主机。"))
-	} else {
-		m.text("empty-title", m.tr("尚未添加主机"))
-		m.text("empty-description", m.tr("添加一台主机，即可从列表打开连接。"))
-	}
-
-	sessions := m.node("session-list")
-	m.pruneSessionPreviews()
-	sessions.Clear()
-	if m.sessionLauncher() {
-		m.hide("sessions-empty", len(m.sessionWindows) > 0)
-		m.hide("close-all", len(m.sessionWindows) == 0)
-		for _, session := range m.sessionWindows {
-			status := session.State
-			state := m.statusText(rdpclient.Snapshot{State: status})
-			if status == rdpclient.StateClosed {
-				state = m.tr("已断开")
-			}
-			var card module.HTMLNode
-			if session.Host.Protocol == store.RustDesk {
-				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, "RustDesk", state, status)
-			} else if session.Host.Protocol == store.Android {
-				card = m.sessionCard(session.ID, session.Host.Name, session.Host.Address, m.androidDecoder(session), state, status)
-			} else {
-				card = m.desktopSessionCard(session.ID, session.Host, state, status)
-			}
-			setID(card, "session-open", "session-window:"+session.ID)
-			sessions.Append(card)
-		}
-		return
-	}
-	h, hasSession := m.findHost(m.selected)
-	m.hide("sessions-empty", hasSession)
-	m.hide("close-all", !m.connected)
-	if hasSession {
-		state := m.statusLine
-		if state == "" {
-			state = m.tr("未连接")
-		}
-		card := m.desktopSessionCard(h.ID, h, state, m.status.State)
-		setID(card, "session-open", "session:"+h.ID)
-		sessions.Append(card)
-	}
-}
-
-func (m *Mod) desktopSessionCard(id string, h store.Host, state string, status rdpclient.State) module.HTMLNode {
-	if h.Protocol == store.VNC {
-		return m.sessionCard(id, h.Name, h.Endpoint(), "VNC", state, status)
-	}
-	width, height := h.Resolution()
-	return m.sessionCard(id, h.Name, h.User+"@"+h.Endpoint(), fmt.Sprintf("RDP · %d × %d", width, height), state, status)
-}
-
-func (m *Mod) sessionCard(id, name, address, meta, state string, status rdpclient.State) module.HTMLNode {
-	card := m.node("session-template").Clone()
-	card.SetAttribute("id", "session-"+id)
-	setNode(card, "session-name", name)
-	setNode(card, "session-address", address)
-	setNode(card, "session-state", state)
-	setNode(card, "session-meta", meta)
-	setNode(card, "session-close", m.tr("断开"))
-	if status == rdpclient.StateConnected {
-		if dot, ok := card.FindByID("session-dot"); ok {
-			dot.SetAttribute("class", "status-dot live")
-		}
-	}
-	if image, ok := card.FindByID("session-image"); ok {
-		image.SetAttribute("id", "preview:"+id)
-		m.setPreviewImage(image, id)
-	}
-	setID(card, "session-close", "close:"+id)
-	return card
-}
-
-func (m *Mod) openHost(id string, connect bool) {
-	h, ok := m.findHost(id)
-	if !ok {
-		return
-	}
-	if m.sessionLauncher() && connect {
-		m.openSessionWindow(h)
-		return
-	}
-	if h.Protocol == store.Android {
-		m.toast(i18n.NewError("Android 投屏仅适用于桌面版"))
-		return
-	}
-	if h.Protocol == store.RustDesk && (!m.sessionChild() || !rustDeskSupported) {
-		m.toast(i18n.NewError("当前平台不支持 RustDesk 连接"))
-		return
-	}
-	m.selected = id
-	m.statusLine = ""
-	if connect {
-		m.connect(h)
-		m.route("rdp")
-		m.dirty = true
-		return
-	}
-	m.route("sessions")
-}
-
 func (m *Mod) connect(h store.Host) {
+	if h.Protocol == store.SSH {
+		m.connectSSH(h)
+		return
+	}
 	if m.client == nil {
 		return
 	}
 	m.releaseDesktopInput()
-	m.client.Close()
-	m.pressed = [3]bool{}
 	settings := m.vault.Settings()
 	width, height := h.Resolution()
 	m.sessionQuality = rdpclient.Quality(h.Quality).Normalized()
 	width, height = m.sessionQuality.Resolution(width, height)
 	cfg := rdpclient.Config{
-		Host:      h.Address,
-		Port:      h.Port,
-		Username:  h.User,
-		Password:  h.Password,
-		Domain:    h.Domain,
-		Width:     width,
-		Height:    height,
-		Quality:   m.sessionQuality,
-		Clipboard: settings.Clipboard && (h.Protocol == store.RustDesk || h.Clipboard),
-		Reconnect: settings.Reconnect,
-		Console:   h.ConsoleMode,
+		Host:          h.Address,
+		Port:          h.Port,
+		Username:      h.User,
+		Password:      h.Password,
+		Domain:        h.Domain,
+		Width:         width,
+		Height:        height,
+		Quality:       m.sessionQuality,
+		Clipboard:     settings.Clipboard && (h.Protocol == store.RustDesk || h.Clipboard),
+		Reconnect:     settings.Reconnect,
+		Console:       h.ConsoleMode,
+		RDPBitmapOnly: h.RDPBitmapOnly,
+		RDPEffects:    rdpclient.DesktopEffects(h.RDPEffects),
 	}
 	if h.Protocol == store.VNC {
 		cfg.Protocol = rdpclient.ProtocolVNC
+		cfg.VNCPreferRaw, cfg.VNCUpdateRate = h.VNCPreferRaw, h.VNCUpdateRate
 		cfg.Width, cfg.Height = 0, 0
 		width, height = 0, 0
 	}
 	m.client.Connect(cfg)
-	m.frameReady = false
-	m.connected = true
 	m.statusLine = m.tr("正在连接…")
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting, Width: width, Height: height}
-	m.publishSessionState(rdpclient.StateConnecting)
 	m.hide("rdp-error", true)
 	m.hide("rdp-overlay", false)
 	m.text("rdp-overlay-text", m.tr("正在连接…"))
@@ -705,6 +538,10 @@ func (m *Mod) connect(h store.Host) {
 }
 
 func (m *Mod) updateSessionFrame(c *module.Context) {
+	if m.ssh != nil {
+		m.updateSSH()
+		return
+	}
 	if m.mirror != nil {
 		m.syncMirror()
 		return
@@ -734,10 +571,6 @@ func (m *Mod) applySessionFrame(regions []rdpclient.Region, width, height int, g
 	if m.frame.Apply(regions, width, height, generation) {
 		m.node("rdp-frame").SetAttribute("src", m.frame.Source())
 	}
-	if len(regions) > 0 {
-		m.frame.revision++
-		m.frameReady = true
-	}
 }
 
 func (m *Mod) edit(c *module.Context, id string) {
@@ -749,24 +582,40 @@ func (m *Mod) edit(c *module.Context, id string) {
 			return
 		}
 	}
+	m.clearSSHAuthenticatorDraft(c)
 	m.draft = h
 	m.hide("host-protocol", id != "")
-	m.hide("protocol-rustdesk", !m.sessionLauncher() || !rustDeskSupported)
-	m.hide("protocol-android", !m.sessionLauncher())
+	m.hide("protocol-rustdesk", m.window == nil || !rustDeskSupported)
+	m.hide("protocol-android", m.window == nil)
+	m.hide("protocol-ssh", m.window == nil)
 	quality := h.RustDeskQuality.Normalized()
 	m.fields = map[string]string{
 		"name": h.Name, "adb": "", "rustdesk-id": "", "rustdesk-password": "", "address": h.Address, "port": strconv.Itoa(h.Port),
 		"user": h.User, "domain": h.Domain, "group": h.Group, "password": h.Password,
-		"vnc-port": "5900", "vnc-password": "",
+		"ssh-port": "22", "ssh-user": "", "ssh-key": "", "ssh-password": "", "ssh-passphrase": "", "ssh-authenticator": "",
+		"vnc-port": "5900", "vnc-password": "", "vnc-update-rate": "",
+		"android-bitrate": "", "android-fps": "",
 		"width": strconv.Itoa(h.Width), "height": strconv.Itoa(h.Height),
 		"rustdesk-id-server": h.RustDeskNetwork.IDServer, "rustdesk-relay-server": h.RustDeskNetwork.RelayServer,
 		"rustdesk-key":           h.RustDeskNetwork.Key,
 		"rustdesk-image-quality": strconv.Itoa(quality.ImageQuality), "rustdesk-fps": strconv.Itoa(quality.FPS),
 	}
 	switch h.Protocol {
+	case store.SSH:
+		m.fields["ssh-port"] = strconv.Itoa(h.Port)
+		m.fields["ssh-key"], m.fields["ssh-user"] = h.SSHKeyPath, h.User
+		if h.SSHKeyPath == "" {
+			m.fields["ssh-password"] = h.Password
+		} else {
+			m.fields["ssh-passphrase"] = h.Password
+		}
+		m.fields["password"], m.fields["user"] = "", ""
 	case store.VNC:
 		m.fields["vnc-port"] = strconv.Itoa(h.Port)
 		m.fields["vnc-password"] = h.Password
+		if h.VNCUpdateRate > 0 {
+			m.fields["vnc-update-rate"] = strconv.Itoa(h.VNCUpdateRate)
+		}
 		m.fields["password"] = ""
 	case store.RustDesk:
 		m.fields["rustdesk-id"] = h.Address
@@ -774,9 +623,17 @@ func (m *Mod) edit(c *module.Context, id string) {
 		m.fields["password"] = ""
 	case store.Android:
 		m.fields["adb"] = h.Address
+		if h.AndroidVideo.BitRateKbps != 0 {
+			m.fields["android-bitrate"] = strconv.FormatUint(uint64(h.AndroidVideo.BitRateKbps), 10)
+		}
+		if h.AndroidVideo.MaxFPS != 0 {
+			m.fields["android-fps"] = strconv.FormatUint(uint64(h.AndroidVideo.MaxFPS), 10)
+		}
 	}
+	m.pendingHostFields = make(map[string]struct{}, len(m.fields))
 	for name, value := range m.fields {
-		m.value(c, "field-"+name, value)
+		m.node("field-"+name).SetAttribute("value", value)
+		m.pendingHostFields[name] = struct{}{}
 	}
 	m.text("edit-title", m.tr("添加主机"))
 	if id != "" {
@@ -791,24 +648,48 @@ func (m *Mod) edit(c *module.Context, id string) {
 	if h.Protocol == store.Android {
 		m.refreshAndroidDevices()
 	}
+	if err := c.Content().SyncHTML(); err != nil {
+		m.toast(err)
+	}
+	m.syncHostFields(c)
+}
+
+// Onix retains edits to hidden controls. Load each live value once its control exists.
+func (m *Mod) syncHostFields(c *module.Context) {
+	content := c.Content()
+	for name := range m.pendingHostFields {
+		if control, ok := content.HTMLControl(content.Root(), "field-"+name); ok && content.SetControlValue(control, m.fields[name]) {
+			delete(m.pendingHostFields, name)
+		}
+	}
 }
 
 func (m *Mod) renderHostProtocol() {
 	android := m.draft.Protocol == store.Android
 	rustDesk := m.draft.Protocol == store.RustDesk
 	vnc := m.draft.Protocol == store.VNC
-	rdp := !android && !rustDesk && !vnc
+	ssh := m.draft.Protocol == store.SSH
+	rdp := !android && !rustDesk && !vnc && !ssh
+	m.choice("protocol-ssh", ssh)
+	m.hide("ssh-port", !ssh)
+	m.hide("ssh-credentials", !ssh)
+	m.renderSSHCredentials()
 	m.choice("protocol-rdp", rdp)
 	m.choice("protocol-vnc", vnc)
 	m.choice("protocol-android", android)
 	m.choice("protocol-rustdesk", rustDesk)
 	m.hide("android-fields", !android)
+	m.hide("android-video", !android)
 	m.hide("rustdesk-fields", !rustDesk)
 	m.hide("rustdesk-credentials", !rustDesk)
 	m.hide("rustdesk-network", !rustDesk)
-	m.hide("desktop-options", android)
+	m.hide("desktop-options", android || ssh)
 	m.hide("quality-help", !rdp)
+	m.hide("rdp-graphics", !rdp)
+	m.hide("rdp-effects", !rdp)
 	m.hide("vnc-quality-help", !vnc)
+	m.hide("vnc-encoding", !vnc)
+	m.hide("vnc-updates", !vnc)
 	m.hide("rustdesk-quality-help", !rustDesk)
 	displayTitle := "显示与共享"
 	if rustDesk {
@@ -817,7 +698,7 @@ func (m *Mod) renderHostProtocol() {
 	m.text("l10n-34", m.tr(displayTitle))
 	m.renderQuality()
 	m.renderRustDeskCopyButton()
-	m.hide("desktop-address-fields", !rdp && !vnc)
+	m.hide("desktop-address-fields", !rdp && !vnc && !ssh)
 	m.hide("rdp-port", !rdp)
 	m.hide("vnc-port", !vnc)
 	m.hide("vnc-credentials", !vnc)
@@ -862,6 +743,14 @@ func (m *Mod) renderQuality() {
 	m.node("quality-presets").SetAttribute("data-protocol", m.draft.Protocol)
 	m.hide("quality-custom", !rustDesk)
 	m.hide("rustdesk-custom-quality", !rustDesk || selected != rustdesk.QualityCustom)
+	m.choice("rdp-graphics-auto", !m.draft.RDPBitmapOnly)
+	m.choice("rdp-graphics-bitmap", m.draft.RDPBitmapOnly)
+	effects := rdpclient.DesktopEffects(m.draft.RDPEffects).Normalized()
+	m.choice("rdp-effects-auto", effects == rdpclient.EffectsAuto)
+	m.choice("rdp-effects-reduced", effects == rdpclient.EffectsReduced)
+	m.choice("rdp-effects-enabled", effects == rdpclient.EffectsEnabled)
+	m.choice("vnc-encoding-hextile", !m.draft.VNCPreferRaw)
+	m.choice("vnc-encoding-raw", m.draft.VNCPreferRaw)
 }
 
 func (m *Mod) save(c *module.Context) {
@@ -869,16 +758,34 @@ func (m *Mod) save(c *module.Context) {
 	h.Name = strings.TrimSpace(m.fields["name"])
 	h.Group = strings.TrimSpace(m.fields["group"])
 	switch h.Protocol {
-	case store.VNC:
-		port, _ := strconv.Atoi(strings.TrimSpace(m.fields["vnc-port"]))
+	case store.VNC, store.SSH:
+		port, _ := strconv.Atoi(strings.TrimSpace(m.fields[h.Protocol+"-port"]))
 		address := strings.TrimSpace(m.fields["address"])
 		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
 			address = address[1 : len(address)-1]
 		}
 		h = store.Host{
-			ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.VNC, Favorite: h.Favorite,
+			ID: h.ID, Name: h.Name, Group: h.Group, Protocol: h.Protocol,
 			Address: address, Port: port,
-			Password: m.fields["vnc-password"], Clipboard: h.Clipboard, Quality: h.Quality,
+			Password: m.fields[h.Protocol+"-password"],
+		}
+		if h.Protocol == store.SSH {
+			h.User = strings.TrimSpace(m.fields["ssh-user"])
+			h.SSHKeyPath = strings.TrimSpace(m.fields["ssh-key"])
+			if h.SSHKeyPath != "" {
+				h.Password = m.fields["ssh-passphrase"]
+			}
+		} else {
+			h.Clipboard, h.Quality = m.draft.Clipboard, m.draft.Quality
+			h.VNCPreferRaw = m.draft.VNCPreferRaw
+			if value := strings.TrimSpace(m.fields["vnc-update-rate"]); value != "" {
+				rate, err := strconv.Atoi(value)
+				if err != nil || rate < 0 || rate > rdpclient.MaxVNCUpdateRate {
+					m.toast(i18n.NewError("请输入 0 到 120 之间的整数更新频率"))
+					return
+				}
+				h.VNCUpdateRate = rate
+			}
 		}
 	case store.RustDesk:
 		id, err := rustdesk.NormalizeID(m.fields["rustdesk-id"])
@@ -895,12 +802,18 @@ func (m *Mod) save(c *module.Context) {
 			return
 		}
 		h = store.Host{
-			ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.RustDesk, Favorite: h.Favorite,
+			ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.RustDesk,
 			Address: id, Password: m.fields["rustdesk-password"], RustDeskNetwork: m.rustDeskNetwork(),
 			RustDeskQuality: normalizedQuality,
 		}
 	case store.Android:
-		h = store.Host{ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.Android, Favorite: h.Favorite, Wireless: h.Wireless, Address: strings.TrimSpace(m.fields["adb"])}
+		h = store.Host{ID: h.ID, Name: h.Name, Group: h.Group, Protocol: store.Android, Wireless: h.Wireless, Address: strings.TrimSpace(m.fields["adb"])}
+		video, err := m.androidVideoOptions()
+		if err != nil {
+			m.toast(err)
+			return
+		}
+		h.AndroidVideo = video
 		if h.Wireless {
 			endpoint, err := scrcpy.Endpoint(h.Address)
 			if err != nil {
@@ -911,6 +824,7 @@ func (m *Mod) save(c *module.Context) {
 		}
 	default:
 		h.RustDeskNetwork = rustdesk.Network{}
+		h.VNCPreferRaw, h.VNCUpdateRate = false, 0
 		h.Address = strings.TrimSpace(strings.Trim(m.fields["address"], "[]"))
 		h.User = strings.TrimSpace(m.fields["user"])
 		h.Domain = strings.TrimSpace(m.fields["domain"])
@@ -925,13 +839,21 @@ func (m *Mod) save(c *module.Context) {
 			h.Height = 900
 		}
 	}
-	if err := m.vault.SaveHost(h); err != nil {
+	save := m.vault.SaveHost
+	if h.Protocol == store.SSH {
+		save = m.saveSSHHost
+	}
+	if err := save(h); err != nil {
 		m.toast(err)
 		return
 	}
+	m.libraryHost = h.ID
 	m.clearSecrets(c)
-	m.listSignature = ""
+	m.listDirty = true
 	m.route("hosts")
+	if h.Protocol == store.SSH && h.SSHKeyPath == "" {
+		m.showToast(m.tr("SSH 登录密码已加密保存"))
+	}
 }
 
 func (m *Mod) clearSecrets(c *module.Context) {
@@ -941,6 +863,11 @@ func (m *Mod) clearSecrets(c *module.Context) {
 	m.value(c, "field-rustdesk-password", "")
 	m.fields["vnc-password"] = ""
 	m.value(c, "field-vnc-password", "")
+	m.fields["ssh-password"] = ""
+	m.value(c, "field-ssh-password", "")
+	m.fields["ssh-passphrase"] = ""
+	m.value(c, "field-ssh-passphrase", "")
+	m.clearSSHAuthenticatorDraft(c)
 	m.draft = store.Host{}
 }
 
@@ -968,7 +895,7 @@ func (m *Mod) copyRustDeskConfig() {
 		m.toast(err)
 		return
 	}
-	if m.host == nil || m.host.SetClipboardText == nil || !m.host.SetClipboardText(config) {
+	if m.host == nil || m.host.SetClipboardText == nil {
 		m.toast(i18n.NewError("无法复制服务器配置"))
 		return
 	}
@@ -976,7 +903,13 @@ func (m *Mod) copyRustDeskConfig() {
 	if network.IDServer == "" {
 		message = "已复制中继地址"
 	}
-	m.showToast(m.tr(message))
+	m.host.SetClipboardText(config, func(ok bool) {
+		if !ok {
+			m.toast(i18n.NewError("无法复制服务器配置"))
+			return
+		}
+		m.showToast(m.tr(message))
+	})
 }
 
 func (m *Mod) toggle(id string, on bool) {
@@ -991,6 +924,8 @@ func (m *Mod) settings() {
 	m.languageOptions()
 	m.toggle("setting-reconnect", settings.Reconnect)
 	m.toggle("setting-clipboard", settings.Clipboard)
+	m.renderMCPSettings(settings.MCP)
+	m.renderUpdate()
 }
 
 func (m *Mod) applyTheme(dark bool) {
@@ -1014,9 +949,6 @@ func (m *Mod) setTheme(dark bool) {
 		return
 	}
 	m.applyTheme(dark)
-	for _, window := range m.sessionWindows {
-		window.SetTheme(dark)
-	}
 }
 
 func (m *Mod) setting(id string) {
@@ -1029,6 +961,22 @@ func (m *Mod) setting(id string) {
 	}
 	m.toast(m.vault.SaveSettings(settings))
 	m.settings()
+	m.dirty = true
+}
+
+func (m *Mod) saveSSHOTPPrompts(c *module.Context) {
+	if m.page != "settings" {
+		return
+	}
+	settings := m.vault.Settings()
+	settings.SSHOTPPrompts = strings.TrimSpace(strings.ReplaceAll(m.sshOTPPromptsDraft, "\r\n", "\n"))
+	if err := m.vault.SaveSettings(settings); err != nil {
+		m.toast(err)
+		return
+	}
+	m.sshOTPPromptsDraft = settings.SSHOTPPrompts
+	m.value(c, "setting-ssh-otp-prompts", m.sshOTPPromptsDraft)
+	m.showToast(m.tr("SSH 验证码提示已保存"))
 	m.dirty = true
 }
 
@@ -1062,6 +1010,13 @@ func (m *Mod) renderSession() {
 	m.hide("rdp-error", status.Error == nil)
 	if status.Error != nil {
 		m.text("rdp-error", i18n.ErrorText(m.language, status.Error))
+	}
+	if m.mirror != nil && m.mirror.decoder != "" {
+		decoder := m.tr("%s 硬件解码", m.mirror.decoder)
+		if m.mirror.decoder == "software" {
+			decoder = m.tr("软件解码")
+		}
+		m.text("rdp-size", fmt.Sprintf("%d × %d · %s", status.Width, status.Height, decoder))
 	}
 	m.class("rdp-frame", "rdp-frame")
 	connecting := status.State == rdpclient.StateConnecting
@@ -1119,10 +1074,8 @@ func (m *Mod) launcherKeys(c *module.Context) {
 }
 
 func (m *Mod) bindDesktopInput() {
-	m.hide("rdp-input", true)
-	m.hide("rdp-keyboard", false)
 	m.window.Keyboard.Ready = func() bool {
-		return !m.window.Closing && m.page == "rdp" && m.confirm == "" && !m.toolbar.dragging &&
+		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.client != nil &&
 			m.client.Status().State == rdpclient.StateConnected
 	}
 	m.window.Keyboard.OverFrame = func(x, y float32) bool {
@@ -1135,7 +1088,10 @@ func (m *Mod) bindDesktopInput() {
 
 func (m *Mod) focusSessionInput(c *module.Context) error {
 	fieldID, handle := "rdp-input", m.remoteKeys
-	native := m.window != nil && m.window.Keyboard.Ready != nil
+	if m.ssh != nil {
+		handle = m.sshKeys
+	}
+	native := m.nativeInput()
 	if native {
 		fieldID = "rdp-keyboard"
 		// The native stream already forwards physical keys. Reserve keyboard
@@ -1153,7 +1109,7 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 		}
 		return nil
 	}
-	if m.confirm != "" {
+	if m.confirm != "" || m.picker != nil {
 		return nil
 	}
 	if !native && !content.Has[ui.StyleOverride[ui.TextFieldStyle]](control) {
@@ -1173,6 +1129,9 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 }
 
 func (m *Mod) desktopKey(code input.KeyCode, down bool) {
+	if m.client == nil {
+		return
+	}
 	key, ok := rdpclient.Scancode(code)
 	if !ok {
 		return
@@ -1199,10 +1158,27 @@ func (m *Mod) desktopKey(code input.KeyCode, down bool) {
 }
 
 func (m *Mod) desktopInputActive() bool {
-	return m.window == nil || m.window.Keyboard.Active == nil || m.window.Keyboard.Active()
+	return !m.nativeInput() || m.window.Keyboard.Active == nil || m.window.Keyboard.Active()
 }
 
 func (m *Mod) releaseDesktopInput() {
+	m.closeSSHCopyMenu()
+	if m.ssh != nil {
+		m.ssh.selection.dragging = false
+	}
+	if m.mirror != nil && m.mirror.run != nil {
+		run := m.mirror.run
+		for key, code := range run.keysDown {
+			run.native.Key(code, 0, false)
+			delete(run.keysDown, key)
+		}
+		for button, down := range m.pressed {
+			if down {
+				run.MouseButton(button, false, m.remoteX, m.remoteY)
+			}
+		}
+		m.pressed = [3]bool{}
+	}
 	if m.client == nil {
 		return
 	}
@@ -1222,7 +1198,7 @@ func (m *Mod) remoteKeys(state *input.State) bool {
 	if m.page != "rdp" || (m.client == nil && m.mirror == nil) {
 		return false
 	}
-	if m.confirm != "" {
+	if m.confirm != "" || m.picker != nil {
 		return true
 	}
 	stateNow := m.status.State
@@ -1276,26 +1252,61 @@ func unicodeOnly(text string) string {
 }
 
 func (m *Mod) requestConfirm(kind, title, description string, args ...any) {
+	m.closeHostPicker()
 	m.releaseDesktopInput()
+	m.hideToolbarTooltip()
 	m.confirm = kind
+	m.node("confirm-modal").SetAttribute("data-kind", kind)
 	m.text("confirm-title", m.tr(title))
 	m.text("confirm-description", m.tr(description, args...))
+	m.hide("confirm-description", description == "")
+	m.text("confirm-ok", m.tr("确认"))
+	m.class("confirm-ok", "danger")
 	m.hide("confirm-modal", false)
 }
 
 func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
-	if m.vault == nil || message.Topic != module.InputTopic {
+	if message.Topic != module.InputTopic {
 		return nil
 	}
 	event, ok := message.Value[module.Input]()
 	if !ok {
 		return module.ErrType
 	}
+	if m.vault == nil {
+		if event.HTMLKind == htmlui.EventClick && strings.HasPrefix(event.HTMLID, "window-") {
+			m.click(c, event.HTMLID)
+		}
+		return nil
+	}
+	if m.confirm != "" && event.HTMLKind == htmlui.EventClick && !strings.HasPrefix(event.HTMLID, "confirm-") {
+		return nil
+	}
 	switch event.HTMLKind {
+	case htmlui.EventFocus:
+		if event.HTMLID == "search" && m.page == "rdp" && m.confirm == "" {
+			m.route("hosts")
+		}
+		return nil
 	case htmlui.EventInput:
-		m.input(event.HTMLID, event.Value)
+		if m.confirm == "ssh-auth" {
+			m.sshAuthInput(event.HTMLID, event.Value)
+		} else {
+			m.input(event.HTMLID, event.Value)
+		}
 		return nil
 	case htmlui.EventSubmit:
+		if m.confirm == "ssh-auth" && strings.HasPrefix(event.HTMLID, "confirm-ssh-answer-") {
+			m.finishSSHAuth(c, true)
+			return nil
+		}
+		if m.picker != nil {
+			return nil
+		}
+		if m.page == "edit" && m.confirm == "" && m.draft.Protocol == store.SSH && event.HTMLID == "field-ssh-password" {
+			m.save(c)
+			return nil
+		}
 		if event.HTMLID == "rdp-input" && m.mirror != nil {
 			if run := m.mirror.run; run != nil {
 				run.native.Key(66, 0, true)
@@ -1316,14 +1327,22 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			return nil
 		}
 	default:
+		if m.picker != nil {
+			m.pickerPointer(c, event)
+			return nil
+		}
 		if event.Event.Kind == scene.InputEventFilesDropped {
-			m.queueAndroidAPK(event.Event.File)
+			if m.page == "edit" && m.confirm == "" && m.draft.Protocol == store.SSH {
+				m.importSSHAuthenticatorImage(c, event.Event.File)
+			} else {
+				m.queueAndroidAPK(event.Event.File)
+			}
 			return nil
 		}
 		if m.page == "rdp" {
 			m.pointer(event)
 		}
-		if event.Event.Kind != scene.InputEventTap || !m.activateRow(event, time.Now()) {
+		if m.confirm != "" || event.Event.Kind != scene.InputEventTap || !m.activateRow(c, event, time.Now()) {
 			return nil
 		}
 	}
@@ -1335,11 +1354,10 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 }
 
 func (m *Mod) isActivationRow(id string) bool {
-	return (m.page == "hosts" && strings.HasPrefix(id, "connect:")) ||
-		(m.page == "sessions" && strings.HasPrefix(id, "session-window:"))
+	return strings.HasPrefix(id, "connect:")
 }
 
-func (m *Mod) activateRow(event module.Input, now time.Time) bool {
+func (m *Mod) activateRow(c *module.Context, event module.Input, now time.Time) bool {
 	const doubleClickInterval = 500 * time.Millisecond
 	const doubleClickDistance = 4
 
@@ -1349,7 +1367,7 @@ func (m *Mod) activateRow(event module.Input, now time.Time) bool {
 		return false
 	}
 	tap := event.Event
-	if tap.Device != input.PointerDeviceMouse {
+	if tap.Device != input.PointerDeviceMouse && tap.Device != input.PointerDeviceTouch {
 		return true
 	}
 	dx, dy := tap.X-previous.x, tap.Y-previous.y
@@ -1357,6 +1375,15 @@ func (m *Mod) activateRow(event module.Input, now time.Time) bool {
 		dx*dx+dy*dy <= doubleClickDistance*doubleClickDistance {
 		return true
 	}
+	if m.page == "edit" {
+		m.clearSecrets(c)
+	}
+	m.libraryHost = strings.TrimPrefix(event.HTMLID, "connect:")
+	m.listDirty = true
+	if m.page != "hosts" {
+		m.route("hosts")
+	}
+	m.dirty = true
 	m.lastRowClick = rowClick{id: event.HTMLID, at: now, x: tap.X, y: tap.Y}
 	return false
 }
@@ -1364,6 +1391,13 @@ func (m *Mod) activateRow(event module.Input, now time.Time) bool {
 func (m *Mod) input(id, value string) {
 	if strings.HasPrefix(id, "field-") {
 		m.fields[strings.TrimPrefix(id, "field-")] = value
+		if id == "field-ssh-key" {
+			m.renderSSHCredentials()
+		}
+		if id == "field-ssh-authenticator" {
+			m.renderSSHAuthenticator()
+			m.dirty = true
+		}
 		if id == "field-rustdesk-id-server" {
 			m.renderRustDeskCopyButton()
 		}
@@ -1371,17 +1405,30 @@ func (m *Mod) input(id, value string) {
 	}
 	if id == "search" {
 		m.query = value
+		m.listDirty = true
 		m.dirty = true
+	}
+	if m.page == "settings" {
+		switch id {
+		case "setting-ssh-otp-prompts":
+			m.sshOTPPromptsDraft = value
+		case "setting-mcp-ip":
+			m.mcp.ip = value
+		case "setting-mcp-port":
+			m.mcp.port = value
+		}
 	}
 }
 
 // pointer forwards desktop mouse input. Coordinates are mapped from the CSS
 // stage box onto remote pixels, so the pointer lands where it looks.
 func (m *Mod) pointer(event module.Input) {
-	if m.toolbarPointer(event.Event) {
+	blocked := m.toolbarPointer(event.Event)
+	if m.ssh != nil {
+		m.sshPointer(event.Event, blocked)
 		return
 	}
-	if !m.desktopInputActive() {
+	if blocked {
 		return
 	}
 	var pointer pointerClient = m.client
@@ -1452,17 +1499,10 @@ func (m *Mod) pointer(event module.Input) {
 // CSS the page applies, otherwise the pointer lands away from the cursor.
 func (m *Mod) frameLayout() (scale, offsetX, offsetY float32, ok bool) {
 	bounds, ok := m.node("rdp-stage").Bounds()
-	if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
+	if !ok {
 		return 0, 0, 0, false
 	}
-	status := m.status
-	if status.Width <= 0 || status.Height <= 0 {
-		return 0, 0, 0, false
-	}
-	// object-fit:contain letterboxes the frame, centred on the smaller ratio.
-	scale = min(bounds.Width/float32(status.Width), bounds.Height/float32(status.Height))
-	drawnWidth, drawnHeight := float32(status.Width)*scale, float32(status.Height)*scale
-	return scale, (bounds.Width - drawnWidth) * .5, (bounds.Height - drawnHeight) * .5, true
+	return fitSessionFrame(bounds, m.status.Width, m.status.Height)
 }
 
 // remotePoint converts a point in the HTML surface into remote framebuffer
@@ -1495,13 +1535,30 @@ func (m *Mod) remotePoint(x, y float32) (int, int, bool) {
 func (m *Mod) resetInput(c *module.Context) { m.value(c, "rdp-input", "") }
 
 func (m *Mod) click(c *module.Context, id string) {
-	if m.page == "edit" && (strings.HasPrefix(id, "nav-") || strings.HasPrefix(id, "group:")) {
+	if id == "ssh-copy" {
+		m.copySSHSelection()
+		return
+	}
+	if id == "new-tab" {
+		if m.picker != nil {
+			m.closeHostPicker()
+		} else {
+			m.openHostPicker()
+		}
+		return
+	}
+	if group, ok := strings.CutPrefix(id, "pick-group:"); ok {
+		m.showPickerGroup(c, group)
+		return
+	}
+	m.closeHostPicker()
+	if m.page == "edit" && (strings.HasPrefix(id, "nav-") || strings.HasPrefix(id, "group:") || strings.HasPrefix(id, "tab:")) {
 		m.clearSecrets(c)
 	}
 	if prefix, value, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
 		case "group":
-			m.groupFilter, m.favoriteOnly = value, false
+			m.groupFilter = value
 			m.route("hosts")
 		case "android-device":
 			m.selectAndroidDevice(c, value)
@@ -1511,64 +1568,102 @@ func (m *Mod) click(c *module.Context, id string) {
 			m.selectDisplay(value)
 		case "language":
 			m.setLanguage(value)
-		case "connect":
-			m.openHost(value, true)
-			m.resetInput(c)
-		case "session-window":
-			for _, session := range m.sessionWindows {
-				if session.ID == value && !session.Closing && session.Activate != nil {
-					session.Activate()
-					break
-				}
-			}
-		case "session":
-			if m.selected == value && m.connected {
-				m.route("rdp")
-			} else {
-				m.openHost(value, true)
+		case "connect", "pick-host":
+			wasEditing := m.page == "edit"
+			m.openHost(value)
+			if wasEditing && m.page != "edit" {
+				m.clearSecrets(c)
 			}
 			m.resetInput(c)
-		case "edit":
-			m.edit(c, value)
-		case "favorite":
-			if h, ok := m.findHost(value); ok {
-				h.Favorite = !h.Favorite
-				m.toast(m.vault.SaveHost(h))
-				m.dirty = true
+		case "tab":
+			if tab := m.tabFor(value); tab != nil {
+				m.activateTab(tab)
 			}
 		case "close":
-			if m.sessionLauncher() {
-				m.requestConfirm("close:"+value, "断开连接？", "会话窗口将关闭。")
+			tab := m.tabFor(value)
+			if tab == nil {
 				return
 			}
-			m.selected = value
-			m.requestConfirm("disconnect", "断开连接？", "远程桌面会话将关闭，未保存的工作可能丢失。")
+			if tab.ssh != nil {
+				tab.drainSSH()
+				if tab.status.State == rdpclient.StateClosed {
+					m.closeTab(value)
+					return
+				}
+			}
+			m.requestConfirm(id, "断开连接？", "远程桌面会话将关闭，未保存的工作可能丢失。")
+		case "edit":
+			m.edit(c, value)
+
 		}
 		return
 	}
 	switch id {
-	case "nav-hosts", "nav-favorites", "go-hosts":
-		m.groupFilter, m.favoriteOnly = "", id == "nav-favorites"
+	case "search":
+		if m.page == "rdp" {
+			m.route("hosts")
+		}
+	case "nav-home":
+		m.sidebarCollapsed = false
 		m.route("hosts")
-	case "nav-sessions", "rdp-back":
-		m.route("sessions")
+	case "nav-hosts":
+		m.groupFilter = ""
+		m.route("hosts")
+	case "sidebar-toggle":
+		m.sidebarCollapsed = !m.sidebarCollapsed
+		m.layoutSidebar()
+	case "window-close":
+		if m.host != nil && m.host.RequestClose != nil {
+			m.host.RequestClose()
+		}
+	case "window-minimize":
+		if m.host != nil && m.host.Minimize != nil {
+			m.host.Minimize()
+		}
+	case "window-maximize":
+		if m.host != nil && m.host.ToggleMaximize != nil {
+			m.host.ToggleMaximize()
+		}
+	case "detail-edit":
+		m.edit(c, m.libraryHost)
+	case "detail-connect":
+		m.openHost(m.libraryHost)
 	case "nav-settings":
+		entering := m.page != "settings"
 		m.settings()
 		m.route("settings")
-	case "protocol-android", "protocol-rdp", "protocol-rustdesk", "protocol-vnc":
+		if entering {
+			m.sshOTPPromptsDraft = m.vault.Settings().SSHOTPPrompts
+			if err := c.Content().SyncHTML(); err != nil {
+				m.toast(err)
+			}
+			m.value(c, "setting-ssh-otp-prompts", m.sshOTPPromptsDraft)
+			m.resetMCPForm(c)
+			m.renderMCPSettings(m.vault.Settings().MCP)
+		}
+	case "update-check":
+		m.checkUpdates()
+	case "update-install":
+		m.installUpdate()
+	case "protocol-ssh", "protocol-android", "protocol-rdp", "protocol-rustdesk", "protocol-vnc":
 		switch id {
 		case "protocol-rdp":
 			m.draft.Protocol = ""
+		case "protocol-ssh":
+			if m.window == nil {
+				return
+			}
+			m.draft.Protocol = store.SSH
 		case "protocol-vnc":
 			m.draft.Protocol = store.VNC
 		case "protocol-android":
-			if !m.sessionLauncher() {
+			if m.window == nil {
 				return
 			}
 			m.draft.Protocol = store.Android
 			m.refreshAndroidDevices()
 		case "protocol-rustdesk":
-			if !m.sessionLauncher() || !rustDeskSupported {
+			if m.window == nil || !rustDeskSupported {
 				return
 			}
 			m.draft.Protocol = store.RustDesk
@@ -1579,6 +1674,8 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "android-serial", "android-wireless":
 		m.draft.Wireless = id == "android-wireless"
 		m.renderHostProtocol()
+	case "android-exit-app":
+		m.closeAndroidAppScreen()
 	case "android-back":
 		m.pressAndroidButton("back")
 	case "screens-toggle":
@@ -1597,6 +1694,9 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "field-clipboard":
 		m.draft.Clipboard = !m.draft.Clipboard
 		m.toggle("field-clipboard", m.draft.Clipboard)
+	case "ssh-authenticator-import", "ssh-authenticator-remove",
+		"ssh-authenticator-autofill", "ssh-authenticator-autosubmit":
+		m.clickSSHAuthenticator(c, id)
 	case "rustdesk-force-relay":
 		m.draft.RustDeskNetwork.ForceRelay = !m.draft.RustDeskNetwork.ForceRelay
 		m.toggle(id, m.draft.RustDeskNetwork.ForceRelay)
@@ -1614,6 +1714,18 @@ func (m *Mod) click(c *module.Context, id string) {
 		}
 		m.renderQuality()
 		m.dirty = true
+	case "rdp-graphics-auto", "rdp-graphics-bitmap":
+		m.draft.RDPBitmapOnly = id == "rdp-graphics-bitmap"
+		m.renderQuality()
+		m.dirty = true
+	case "rdp-effects-auto", "rdp-effects-reduced", "rdp-effects-enabled":
+		m.draft.RDPEffects = strings.TrimPrefix(id, "rdp-effects-")
+		m.renderQuality()
+		m.dirty = true
+	case "vnc-encoding-hextile", "vnc-encoding-raw":
+		m.draft.VNCPreferRaw = id == "vnc-encoding-raw"
+		m.renderQuality()
+		m.dirty = true
 	case "edit-save":
 		m.save(c)
 	case "edit-back", "edit-cancel":
@@ -1621,18 +1733,16 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.route("hosts")
 	case "edit-delete":
 		m.requestConfirm("delete", "删除这台主机？", "本机会移除主机及其登录凭据。")
-	case "close-all":
-		m.requestConfirm("all", "断开全部连接？", "所有远程桌面会话将关闭。")
 	case "rdp-fullscreen":
 		m.toggleFullscreen()
 		m.focusInput = true
 	case "rdp-toolbar-toggle":
-		m.hide("rdp-tooltip", true)
+		m.hideToolbarTooltip()
 		m.toolbar.collapsed = !m.toolbar.collapsed
 		m.renderToolbar()
 		m.focusInput = true
 	case "rdp-keys-toggle":
-		m.hide("rdp-tooltip", true)
+		m.hideToolbarTooltip()
 		m.toolbar.keys = !m.toolbar.keys
 		if m.mirror != nil {
 			m.mirror.picker = false
@@ -1640,28 +1750,47 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.renderToolbar()
 		m.focusInput = true
 	case "rdp-info-toggle":
-		m.hide("rdp-tooltip", true)
+		m.hideToolbarTooltip()
 		m.toolbar.info = !m.toolbar.info
 		m.renderToolbar()
 		m.focusInput = true
-	case "rdp-close":
-		m.requestConfirm("disconnect", "断开连接？", "远程桌面会话将关闭，未保存的工作可能丢失。")
 	case "rdp-reconnect", "rdp-overlay-retry":
-		if m.mirror != nil {
-			m.restartMirror()
-		} else if h, ok := m.findHost(m.selected); ok {
-			m.connect(h)
-			m.dirty = true
-		}
+		m.retryConnection()
 	case "confirm-cancel":
+		if m.confirm == "ssh-auth" {
+			m.finishSSHAuth(c, false)
+			return
+		}
+		if m.confirm == "ssh-trust" {
+			m.ssh.fingerprint = ""
+			m.ssh.trust <- false
+		}
 		m.hide("confirm-modal", true)
 		m.confirm = ""
 	case "confirm-ok":
-		m.confirmed(c)
+		if m.confirm == "ssh-auth" {
+			m.finishSSHAuth(c, true)
+		} else {
+			m.confirmed(c)
+		}
+	case "confirm-ssh-fill":
+		m.fillSSHAuthCode(c)
 	case "theme-light", "theme-dark":
 		m.setTheme(id == "theme-dark")
 	case "setting-reconnect", "setting-clipboard":
 		m.setting(id)
+	case "setting-ssh-otp-save":
+		m.saveSSHOTPPrompts(c)
+	case "setting-mcp-enabled":
+		m.mcp.enabled = !m.mcp.enabled
+		m.toggle(id, m.mcp.enabled)
+	case "setting-mcp-save":
+		m.saveMCP(c)
+	case "setting-mcp-token-toggle":
+		m.mcp.showToken = !m.mcp.showToken
+		m.renderMCPSettings(m.vault.Settings().MCP)
+	case "setting-mcp-copy":
+		m.copyMCPToken()
 	case "key-cad":
 		m.client.SendSequence(rdpclient.CtrlAltDelete)
 		m.focusInput = true
@@ -1687,11 +1816,30 @@ func (m *Mod) click(c *module.Context, id string) {
 }
 
 func (m *Mod) toggleFullscreen() {
+	if m.window.IsSession() || (m.window != nil && m.window.OpenFullscreen != nil) {
+		m.window.FullscreenAction()
+		return
+	}
 	if m.host == nil || m.host.ToggleFullscreen == nil {
 		return
 	}
+	m.releaseDesktopInput()
+	m.releaseMouseCapture()
 	m.host.ToggleFullscreen()
-	m.fullscreen = !m.fullscreen
+	m.setFullscreen(!m.fullscreen)
+}
+
+func (m *Mod) releaseMouseCapture() {
+	if m.host != nil && m.host.SetMouseCaptured != nil {
+		m.host.SetMouseCaptured(false)
+	}
+}
+
+func (m *Mod) setFullscreen(fullscreen bool) {
+	if m.fullscreen == fullscreen {
+		return
+	}
+	m.fullscreen = fullscreen
 	label := "全屏"
 	if m.fullscreen {
 		label = "窗口模式"
@@ -1701,7 +1849,7 @@ func (m *Mod) toggleFullscreen() {
 	if m.fullscreen {
 		icon = "window"
 	}
-	m.node("rdp-fullscreen-icon").SetAttribute("src", "icons/toolbar-"+icon+".svg")
+	setThemedIcon(m.node("rdp-fullscreen"), "rdp-fullscreen-icon", "toolbar-"+icon)
 	m.syncResolution()
 	m.dirty = true
 }
@@ -1735,73 +1883,27 @@ func (m *Mod) desktopResolution() (int, int) {
 	return 0, 0
 }
 
-func (m *Mod) closeRequested() bool {
-	if m.sessionChild() {
-		return !m.closeAndroidAppScreen()
-	}
-	if !m.connected && m.page != "rdp" {
-		return true
-	}
-	m.disconnect()
-	if m.host != nil && m.host.RequestRender != nil {
-		m.host.RequestRender()
-	}
-	return false
-}
-
-func (m *Mod) disconnect() {
-	m.releaseDesktopInput()
-	if m.client != nil {
-		m.client.Close()
-		m.status = m.client.Status()
-	}
-	m.connected = false
-	m.frameReady = false
-	m.statusLine = m.statusText(m.status)
-	m.pressed = [3]bool{}
-	m.confirm = ""
-	m.hide("confirm-modal", true)
-	m.route("sessions")
-}
-
 func (m *Mod) confirmed(c *module.Context) {
 	switch m.confirm {
+	case "ssh-trust":
+		m.ssh.fingerprint = ""
+		m.ssh.trust <- true
 	case "delete":
 		id := m.draft.ID
 		if err := m.vault.DeleteHost(id); err != nil {
 			m.toast(err)
 			break
 		}
-		if m.selected == id {
-			m.client.Close()
-			m.connected = false
-			m.selected = ""
+		m.closeTab(id)
+		if m.libraryHost == id {
+			m.libraryHost = ""
 		}
 		m.clearSecrets(c)
-		m.listSignature = ""
+		m.listDirty = true
 		m.route("hosts")
-	case "all":
-		if m.sessionLauncher() {
-			for _, session := range m.sessionWindows {
-				session.Close()
-			}
-		} else {
-			m.disconnect()
-		}
-	case "disconnect":
-		if m.sessionChild() {
-			m.host.RequestClose()
-		} else {
-			m.disconnect()
-		}
 	default:
 		if id, ok := strings.CutPrefix(m.confirm, "close:"); ok {
-			for _, session := range m.sessionWindows {
-				if session.ID == id {
-					session.Close()
-					break
-				}
-			}
+			m.closeTab(id)
 		}
 	}
 	m.confirm = ""
@@ -1812,35 +1914,32 @@ func (m *Mod) confirmed(c *module.Context) {
 // Destroy releases the session and the GPU texture. The frame provider is put
 // back so a remount starts from the project provider instead of a disposed one.
 func (m *Mod) Destroy(c *module.Context) error {
-	m.releaseDesktopInput()
+	m.closeMCP()
+	if m.updates.timer != nil {
+		m.updates.timer.Stop()
+	}
+	if m.updates.cancel != nil {
+		m.updates.cancel()
+	}
 	if m.android.cancel != nil {
 		m.android.cancel()
 	}
-	if m.mirror != nil {
-		m.mirror.close()
+	m.releaseDesktopInput()
+	if m.images != nil && m.library.frame != nil {
+		m.images.Provider = m.library.frame.previous
 	}
-	for _, session := range m.sessionWindows {
-		session.OnClosed, session.OnChange = nil, nil
-		session.Close()
+	if m.window.IsSession() && m.connectionTab != &m.library {
+		m.connectionTab.frame.releaseTexture()
 	}
-	m.sessionWindows = nil
-	if m.fullscreen && m.host != nil && m.host.ToggleFullscreen != nil {
-		m.host.ToggleFullscreen()
-		m.fullscreen = false
-	}
-	if m.client != nil {
-		m.client.Close()
-	}
-	if m.frame != nil {
-		if m.sessionChild() {
-			m.window.ReadFrame = nil
-		}
-		m.frame.Dispose()
-		if surface, ok := c.Content().Get[htmlui.Surface](c.Content().Root()); ok && surface.Images != nil {
-			if installed, ok := surface.Images.Provider.(*frameTexture); ok && installed == m.frame {
-				surface.Images.Provider = m.frame.previous
-			}
+	for _, tab := range m.tabs {
+		if tab.detached != nil {
+			tab.detached.discard = true
+			tab.detached.Close()
+		} else {
+			tab.close()
 		}
 	}
+	m.tabs = nil
+	m.library.close()
 	return nil
 }

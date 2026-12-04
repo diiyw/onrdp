@@ -51,7 +51,7 @@ func (f vncPixelFormat) setPixelFormat() [20]byte {
 	}
 }
 
-func (c *vncConnection) initialize(password string) (int, int, error) {
+func (c *vncConnection) initialize(password string, preferRaw bool) (int, int, error) {
 	if err := c.handshake(password); err != nil {
 		return 0, 0, err
 	}
@@ -79,6 +79,9 @@ func (c *vncConnection) initialize(password string) (int, int, error) {
 		return 0, 0, err
 	}
 	encodings := []int32{rfbCopyRect, rfbHextile, rfbRaw, rfbSize}
+	if preferRaw {
+		encodings[1], encodings[2] = encodings[2], encodings[1]
+	}
 	message := binary.BigEndian.AppendUint16([]byte{2, 0}, uint16(len(encodings)))
 	for _, encoding := range encodings {
 		message = binary.BigEndian.AppendUint32(message, uint32(encoding))
@@ -240,7 +243,7 @@ func (s *vncSession) receive(c *vncConnection) error {
 			if err != nil {
 				return err
 			}
-			if err := c.requestUpdate(s.frame.Rect.Dx(), s.frame.Rect.Dy(), !resized); err != nil {
+			if err := s.requestNextUpdate(c, !resized); err != nil {
 				return err
 			}
 		case 1: // SetColorMapEntries, unused with true color.
@@ -271,6 +274,21 @@ func (s *vncSession) receive(c *vncConnection) error {
 		default:
 			return fmt.Errorf("VNC: unsupported server message %d", message)
 		}
+	}
+}
+
+func (s *vncSession) requestNextUpdate(c *vncConnection, incremental bool) error {
+	width, height := s.frame.Rect.Dx(), s.frame.Rect.Dy()
+	if c.updateRequests == nil {
+		return c.requestUpdate(width, height, incremental)
+	}
+	select {
+	case c.updateRequests <- vncUpdateRequest{width, height, incremental}:
+		return nil
+	case <-c.writerDone:
+		return io.EOF
+	case <-s.ctx.Done():
+		return s.ctx.Err()
 	}
 }
 

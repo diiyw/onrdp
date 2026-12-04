@@ -48,3 +48,27 @@ func (q Quality) colorDepth() int {
 	}
 	return 32
 }
+
+type DesktopEffects string
+
+const (
+	EffectsAuto    DesktopEffects = "auto"
+	EffectsReduced DesktopEffects = "reduced"
+	EffectsEnabled DesktopEffects = "enabled"
+)
+
+func (e DesktopEffects) Normalized() DesktopEffects {
+	switch e {
+	case EffectsReduced, EffectsEnabled:
+		return e
+	default:
+		return EffectsAuto
+	}
+}
+
+func (e DesktopEffects) reduced(quality Quality) bool {
+	return e == EffectsReduced || (e.Normalized() == EffectsAuto && quality.Normalized() != QualityHigh)
+}
+
+// MaxVNCUpdateRate is the highest configurable number of update requests per second.
+const MaxVNCUpdateRate = 120

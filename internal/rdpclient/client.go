@@ -1,6 +1,9 @@
 package rdpclient
 
-import "sync"
+import (
+	"image"
+	"sync"
+)
 
 // State is the lifecycle position of one connection. It is intentionally
 // coarser than the protocol's own states: the UI only distinguishes these.
@@ -34,6 +37,12 @@ type Config struct {
 	Height    int
 	Quality   Quality
 	Clipboard bool
+
+	RDPBitmapOnly bool
+	RDPEffects    DesktopEffects
+	VNCPreferRaw  bool
+	VNCUpdateRate int // Zero requests the next update as soon as possible.
+
 	// Reconnect keeps retrying after an unexpected network drop instead of
 	// surfacing the disconnect immediately.
 	Reconnect bool
@@ -378,6 +387,26 @@ func (c *Client) Flush() (regions []Region, width, height int, generation uint64
 		return nil, 0, 0, 0
 	}
 	return regions, fbWidth, fbHeight, generation
+}
+
+// Screenshot copies the current framebuffer without consuming pending damage.
+func (c *Client) Screenshot() *image.NRGBA {
+	c.paintMu.Lock()
+	defer c.paintMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rdp == nil || c.state != StateConnected {
+		return nil
+	}
+	width, height := c.rdp.FramebufferDims()
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	frame := image.NewNRGBA(image.Rect(0, 0, width, height))
+	if !c.rdp.FramebufferRegion(frame.Pix, 0, 0, width, height) {
+		return nil
+	}
+	return frame
 }
 
 // Generation returns the current framebuffer generation, which changes on

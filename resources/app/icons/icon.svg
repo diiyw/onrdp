@@ -1,1 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><rect width="256" height="256" rx="56" fill="#304fb4"/><rect x="44" y="66" width="168" height="108" rx="12" fill="none" stroke="#f3f5ff" stroke-width="12"/><path d="M92 200h72" stroke="#f3f5ff" stroke-width="12" stroke-linecap="round"/><path d="M128 174v26" stroke="#f3f5ff" stroke-width="12" stroke-linecap="round"/><path d="M74 100l22 20l-22 20" fill="none" stroke="#f3f5ff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#377DF4"/>
+      <stop offset="0.52" stop-color="#294ED0"/>
+      <stop offset="1" stop-color="#172572"/>
+    </linearGradient>
+    <linearGradient id="remote-screen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#D7EAFF"/>
+      <stop offset="1" stop-color="#82B9FF"/>
+    </linearGradient>
+    <linearGradient id="local-screen" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0" stop-color="#F3FFFF"/>
+      <stop offset="1" stop-color="#8EF0E4"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#tile)"/>
+  <rect x="45" y="60" width="132" height="96" rx="25" fill="url(#remote-screen)"/>
+  <rect x="57" y="72" width="108" height="72" rx="13" fill="#234AAE"/>
+  <rect x="91" y="112" width="120" height="84" rx="19" fill="#142B85" fill-opacity="0.65"/>
+  <rect x="91" y="104" width="120" height="84" rx="19" fill="url(#local-screen)"/>
+  <path d="M134 163 168 129m-24 0h24v24" fill="none" stroke="#17428F" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

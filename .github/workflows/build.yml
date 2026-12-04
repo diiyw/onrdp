@@ -55,6 +55,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           go test ./...
+          printf '%s\n' "$VERSION" > internal/update/version.txt
           scripts/build-linux.sh
           bash scripts/package-linux-deb.sh "$VERSION"
           sudo apt-get install -y ./dist/linux/onrdp-linux-amd64.deb
@@ -95,6 +96,7 @@ jobs:
           ONRDP_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           test "$(go env GOARCH)" = "$ARCH"
+          printf '%s\n' "$ONRDP_RELEASE_VERSION" > internal/update/version.txt
           scripts/build-macos.sh
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
@@ -134,12 +136,14 @@ jobs:
         env:
           CC: gcc
           CGO_ENABLED: '1'
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           export PATH="$PATH:$(cygpath -u 'C:\Program Files\7-Zip')"
           export PKG_CONFIG=pkg-config
           export FREERDP_RUNTIME_DIR="$(cygpath -w /ucrt64/bin)"
           pkg-config --atleast-version=3.32 freerdp3
+          printf '%s\n' "$VERSION" > internal/update/version.txt
           python scripts/build-windows.py
       - name: Compile installer
         env:

@@ -18,8 +18,7 @@ func displayByID(displays []scrcpy.Display, id int) (scrcpy.Display, bool) {
 	return scrcpy.Display{}, false
 }
 
-// Consume the native close request while the app task exits and the same
-// window switches back to the device's main display.
+// Close the Android task and return its tab to the device’s main display.
 func (m *Mod) closeAndroidAppScreen() bool {
 	mirror := m.mirror
 	if mirror == nil {
@@ -43,7 +42,7 @@ func (m *Mod) closeAndroidAppScreen() bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
 	mirror.cancelExit, mirror.exitResult, mirror.exitRun = cancel, result, mirror.run
-	wake := m.host.RequestRender
+	wake := m.target.wake
 	mirror.scans.Go(func() {
 		defer cancel()
 		result <- mirror.tools.ExitApp(ctx, mirror.host.Address, current)
@@ -149,10 +148,6 @@ func (m *Mod) syncDisplayNavigation() {
 	select {
 	case result := <-mirror.scan:
 		mirror.scan, mirror.cancelScan = nil, nil
-		if result.connectErr != nil {
-			m.finishAndroid(result.connectErr)
-			return
-		}
 		if result.display != mirror.display {
 			m.refreshDisplays()
 			return
@@ -165,9 +160,9 @@ func (m *Mod) syncDisplayNavigation() {
 				// Adopt the post-exit focus as the new baseline. Android may
 				// briefly focus another open app when its sibling disappears.
 				next = 0
-				mirror.returningHome = m.window.State != rdpclient.StateConnected
+				mirror.returningHome = m.status.State != rdpclient.StateConnected
 			}
-			if m.window.State == rdpclient.StateConnected {
+			if m.status.State == rdpclient.StateConnected {
 				mirror.message = ""
 			}
 			m.switchAndroidDisplay(next)
@@ -175,16 +170,15 @@ func (m *Mod) syncDisplayNavigation() {
 				m.renderDisplays()
 				m.renderToolbar()
 			}
-		} else if m.window.State == rdpclient.StateConnected {
+		} else if m.status.State == rdpclient.StateConnected {
 			mirror.message = m.tr("无法读取显示屏列表")
 			if oldMessage != mirror.message {
 				m.renderDisplays()
 			}
 		}
-		if mirror.starting || (!mirror.retryAfter.IsZero() && !time.Now().Before(mirror.retryAfter)) {
+		if !mirror.retryAfter.IsZero() && !time.Now().Before(mirror.retryAfter) {
 			m.startMirrorRun()
 		}
-		m.fitAndroidWindow()
 		mirror.nextScan = time.Now().Add(time.Second)
 		if m.host.WakeAt != nil {
 			m.host.WakeAt(mirror.nextScan)

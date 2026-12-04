@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	"onrdp/internal/authenticator"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rustdesk"
 	"onrdp/internal/scrcpy"
@@ -28,6 +29,7 @@ const (
 	Android  = "android"
 	RustDesk = "rustdesk"
 	VNC      = "vnc"
+	SSH      = "ssh"
 )
 
 // Host is one saved device. Credentials live in the same encrypted blob as the
@@ -46,14 +48,22 @@ type Host struct {
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	Quality     string `json:"quality,omitempty"`
-	Favorite    bool   `json:"favorite"`
 	Clipboard   bool   `json:"clipboard"`
 	ConsoleMode bool   `json:"consoleMode"`
 	// DynamicSize is retained for compatibility; windows only scale locally.
 	DynamicSize bool `json:"dynamicSize"`
 
-	RustDeskNetwork rustdesk.Network      `json:"rustdeskNetwork,omitzero"`
-	RustDeskQuality rustdesk.VideoQuality `json:"rustdeskQuality,omitzero"`
+	RDPBitmapOnly    bool                  `json:"rdpBitmapOnly,omitempty"`
+	RDPEffects       string                `json:"rdpEffects,omitempty"`
+	VNCPreferRaw     bool                  `json:"vncPreferRaw,omitempty"`
+	VNCUpdateRate    int                   `json:"vncUpdateRate,omitempty"`
+	AndroidVideo     scrcpy.VideoOptions   `json:"androidVideo,omitzero"`
+	SSHKeyPath       string                `json:"sshKeyPath,omitempty"`
+	SSHAuthenticator string                `json:"sshAuthenticator,omitempty"`
+	SSHAutoFill      bool                  `json:"sshAutoFill,omitempty"`
+	SSHAutoSubmit    bool                  `json:"sshAutoSubmit,omitempty"`
+	RustDeskNetwork  rustdesk.Network      `json:"rustdeskNetwork,omitzero"`
+	RustDeskQuality  rustdesk.VideoQuality `json:"rustdeskQuality,omitzero"`
 }
 
 // NewID returns a random identifier for a freshly created host.
@@ -91,11 +101,12 @@ func (h Host) Validate() error {
 			return ErrAndroidAddress
 		}
 		if h.Wireless {
-			_, err := scrcpy.Endpoint(h.Address)
-			return err
+			if _, err := scrcpy.Endpoint(h.Address); err != nil {
+				return err
+			}
 		}
-		return nil
-	case VNC:
+		return h.AndroidVideo.Validate()
+	case SSH, VNC:
 		if strings.TrimSpace(h.Name) == "" || strings.TrimSpace(h.Address) == "" {
 			return i18n.NewError("请填写名称和主机地址")
 		}
@@ -104,6 +115,14 @@ func (h Host) Validate() error {
 		}
 		if strings.ContainsAny(h.Address, " /\t\r\n\x00[]") || strings.Contains(h.Address, ":") && !validIPv6(h.Address) {
 			return i18n.NewError("主机地址格式不正确")
+		}
+		if h.Protocol == SSH {
+			if strings.TrimSpace(h.User) == "" || strings.ContainsAny(h.User, "\r\n\x00") {
+				return ErrFieldMissing
+			}
+			if h.SSHKeyPath == "" && h.Password == "" && h.SSHAuthenticator == "" {
+				return i18n.NewError("请填写 SSH 密码或私钥路径")
+			}
 		}
 		return nil
 	}
@@ -139,18 +158,29 @@ var (
 
 // Settings are app-wide preferences, kept in the same vault as the hosts.
 type Settings struct {
-	DarkTheme bool   `json:"darkTheme,omitempty"`
-	Language  string `json:"language,omitempty"`
-	Reconnect bool   `json:"reconnect"`
-	Clipboard bool   `json:"clipboard"`
+	DarkTheme     bool        `json:"darkTheme,omitempty"`
+	Language      string      `json:"language,omitempty"`
+	Reconnect     bool        `json:"reconnect"`
+	Clipboard     bool        `json:"clipboard"`
+	SSHOTPPrompts string      `json:"sshOTPPrompts,omitempty"`
+	MCP           MCPSettings `json:"mcp,omitzero"`
 	// FitToWindow is retained for compatibility; the full frame always fits.
 	FitToWindow bool `json:"fitToWindow"`
 }
 
+// MCPSettings stores the listener configuration and access token in the vault.
+type MCPSettings struct {
+	IP      string `json:"ip,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	Token   string `json:"token,omitempty"`
+	Enabled bool   `json:"enabled,omitempty"`
+}
+
 // Data is the decrypted vault payload.
 type Data struct {
-	Hosts    []Host   `json:"hosts"`
-	Settings Settings `json:"settings"`
+	Hosts                    []Host   `json:"hosts"`
+	Settings                 Settings `json:"settings"`
+	RetiredSSHAuthenticators []string `json:"retiredSSHAuthenticators,omitempty"`
 }
 
 // Vault owns the decrypted data and serializes writes to the backing file.
@@ -197,6 +227,7 @@ func Open(dir string, key []byte) (*Vault, error) {
 	if err = json.Unmarshal(plain, &v.data); err != nil {
 		return nil, err
 	}
+	v.removeRetiredSSHAuthenticators()
 	return v, nil
 }
 
@@ -233,18 +264,57 @@ func (v *Vault) SaveSettings(settings Settings) error {
 
 // SaveHost inserts or replaces one record, keyed by ID.
 func (v *Vault) SaveHost(host Host) error {
-	if err := host.Validate(); err != nil {
-		return err
-	}
+	return v.SaveHostWithSSHAuthenticator(host, nil)
+}
+
+// SaveHostWithSSHAuthenticator commits a replacement credential only after it
+// has been saved to the system keyring. A nil token keeps the existing
+// credential when the record still references it for the same SSH account.
+func (v *Vault) SaveHostWithSSHAuthenticator(host Host, token *authenticator.Token) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	index := slices.IndexFunc(v.data.Hosts, func(h Host) bool { return h.ID == host.ID })
+	var previous Host
+	if index >= 0 {
+		previous = v.data.Hosts[index]
+	}
+	if !host.SameSSHAccount(previous) || host.SSHAuthenticator != previous.SSHAuthenticator {
+		host.SSHAuthenticator = ""
+	}
+	if token != nil && host.Protocol == SSH {
+		host.SSHAuthenticator = NewID()
+	}
+	if host.SSHAuthenticator == "" {
+		host.SSHAutoFill = false
+		host.SSHAutoSubmit = false
+	}
+	if err := host.Validate(); err != nil {
+		return err
+	}
+	if token != nil && host.Protocol == SSH {
+		if err := saveSSHAuthenticator(host.SSHAuthenticator, *token); err != nil {
+			return err
+		}
+	}
+	before := v.data
+	v.data.Hosts = slices.Clone(before.Hosts)
 	if index >= 0 {
 		v.data.Hosts[index] = host
 	} else {
 		v.data.Hosts = append(v.data.Hosts, host)
 	}
-	return v.writeLocked()
+	if previous.SSHAuthenticator != host.SSHAuthenticator {
+		v.retireSSHAuthenticator(previous.SSHAuthenticator)
+	}
+	if err := v.writeLocked(); err != nil {
+		v.data = before
+		if token != nil && host.Protocol == SSH {
+			_ = deleteSSHAuthenticator(host.SSHAuthenticator)
+		}
+		return err
+	}
+	v.removeRetiredSSHAuthenticators()
+	return nil
 }
 
 // DeleteHost removes one record and reports whether it existed.
@@ -255,8 +325,15 @@ func (v *Vault) DeleteHost(id string) error {
 	if index < 0 {
 		return nil
 	}
-	v.data.Hosts = slices.Delete(v.data.Hosts, index, index+1)
-	return v.writeLocked()
+	before := v.data
+	v.retireSSHAuthenticator(before.Hosts[index].SSHAuthenticator)
+	v.data.Hosts = slices.Delete(slices.Clone(before.Hosts), index, index+1)
+	if err := v.writeLocked(); err != nil {
+		v.data = before
+		return err
+	}
+	v.removeRetiredSSHAuthenticators()
+	return nil
 }
 
 // writeLocked encrypts and atomically replaces the vault file. A temporary file

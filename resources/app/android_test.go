@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
+	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/scrcpy"
@@ -145,6 +145,8 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	t.Setenv("MIRROR_TEST_OPEN", opened)
 	exited := filepath.Join(dir, "exited")
 	t.Setenv("MIRROR_TEST_EXIT", exited)
+	videoArgsLog := filepath.Join(dir, "video-args")
+	t.Setenv("MIRROR_TEST_VIDEO_ARGS", videoArgsLog)
 	writeTool("adb", `case "$*" in
 "devices -l")
     echo 'List of devices attached'
@@ -190,7 +192,9 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
         exit 1
     fi
     echo "$MIRROR_TEST_PORT" ;;
-*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=0*|*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=7*|*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=15*) exec sleep 60 ;;
+*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=0*|*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=7*|*'com.genymobile.scrcpy.Server 5.0.1 '*display_id=15*)
+    printf '%s\n' "$*" >> "$MIRROR_TEST_VIDEO_ARGS"
+    exec sleep 60 ;;
 *) exit 1 ;;
 esac
 `)
@@ -203,13 +207,15 @@ esac
 		default:
 		}
 	}}
-	var session *platform.DesktopWindow
-	launcherWindow := &platform.DesktopWindow{OpenSession: func(w *platform.DesktopWindow) { session = w }}
+	launcherWindow := &platform.DesktopWindow{}
 	unbind := launcherWindow.Bind(host)
 	vault := t.TempDir()
-	c, m, _, _ := mountRuntimeWithVault(t, 1024, 700, host, vault)
+	c, m, childRuntime, world := mountRuntimeWithVault(t, 1024, 700, host, vault)
 	unbind()
 	m.click(c, "add-host")
+	if _, hidden := attribute(c, "android-video", "hidden"); !hidden {
+		t.Fatal("Android video settings are visible for RDP")
+	}
 	m.click(c, "protocol-android")
 	deadline := time.After(8 * time.Second)
 	wait := func(check func() bool, tick func()) {
@@ -230,6 +236,19 @@ esac
 	}
 	m.click(c, "android-device:10.0.0.1:5555")
 	m.input("field-group", "Lab")
+	m.input("field-android-bitrate", "2147484")
+	m.input("field-android-fps", "30")
+	m.click(c, "edit-save")
+	if m.page != "edit" || len(m.vault.Snapshot().Hosts) != 0 {
+		t.Fatal("an overflowing Android bitrate was saved")
+	}
+	m.input("field-android-bitrate", "2500")
+	m.input("field-android-fps", "-1")
+	m.click(c, "edit-save")
+	if m.page != "edit" || len(m.vault.Snapshot().Hosts) != 0 {
+		t.Fatal("a negative Android frame rate was saved")
+	}
+	m.input("field-android-fps", "30")
 	m.click(c, "edit-save")
 	records := m.vault.Snapshot().Hosts
 	if m.page != "hosts" || len(records) != 1 {
@@ -239,10 +258,18 @@ esac
 	if h.Name != "My Phone" || h.Protocol != store.Android || h.Address != "10.0.0.1:5555" || !h.Wireless || h.Password != "" || h.Group != "Lab" {
 		t.Fatalf("saved host %+v", h)
 	}
-	m.click(c, "favorite:"+h.ID)
+	if want := (scrcpy.VideoOptions{BitRateKbps: 2500, MaxFPS: 30}); h.AndroidVideo != want {
+		t.Fatalf("saved Android video settings = %+v, want %+v", h.AndroidVideo, want)
+	}
 	m.click(c, "edit:"+h.ID)
-	if !m.draft.Favorite || m.fields["adb"] != h.Address {
-		t.Fatal("favorite or address lost on edit")
+	if m.fields["adb"] != h.Address {
+		t.Fatal("address lost on edit")
+	}
+	for id, want := range map[string]string{"field-android-bitrate": "2500", "field-android-fps": "30"} {
+		control, ok := c.Content().HTMLControl(c.Content().Root(), id)
+		if !ok || htmlui.ControlValue(world, control) != want {
+			t.Errorf("%s did not restore %q", id, want)
+		}
 	}
 	m.click(c, "edit-cancel")
 
@@ -252,38 +279,25 @@ esac
 		t.Fatal(err)
 	}
 	m.click(c, "connect:"+h.ID)
-	if session == nil || len(m.sessionWindows) != 1 {
-		t.Fatal("launcher did not request a session window")
+	if m.page != "rdp" || len(m.tabs) != 1 {
+		t.Fatal("missing Android tab")
 	}
-	launcher := m
-	closed := false
-	sessionHost := &module.Host{RequestRender: host.RequestRender, RequestClose: func() { closed = true }, SetWindowTitle: func(string) {}}
-	var nativeClose func() bool
-	sessionHost.OnCloseRequested = func(f func() bool) { nativeClose = f }
-	sessionHost.WakeAt = func(deadline time.Time) {
+	host.WakeAt = func(deadline time.Time) {
 		timer := time.AfterFunc(time.Until(deadline), host.RequestRender)
 		t.Cleanup(func() { timer.Stop() })
 	}
-	unbind = session.Bind(sessionHost)
-	var fitted [][2]int
-	var centered []int
-	session.FitFrame = func(w, h int, center bool) bool {
-		fitted = append(fitted, [2]int{w, h})
-		if center {
-			centered = append(centered, m.mirror.run.display)
-		}
-		return true
-	}
-	c, m, childRuntime, world := mountRuntimeWithVault(t, 900, 700, sessionHost, vault)
-	unbind()
 	wait(func() bool {
-		return m.window.State == rdpclient.StateConnected && m.mirror.indexed && len(m.mirror.displays) == 2
+		return m.status.State == rdpclient.StateConnected && m.mirror.indexed && len(m.mirror.displays) == 2
 	}, m.syncMirror)
-	if m.page != "rdp" || m.frame.width != 2 || m.frame.height != 2 || launcher.page != "hosts" || launcher.androidDecoder(session) != launcher.tr("%s 硬件解码", "VA-API") {
-		t.Fatal("session window or launcher did not receive the session state")
+	if m.page != "rdp" || m.frame.width != 2 || m.frame.height != 2 || m.mirror.decoder != "VA-API" {
+		t.Fatal("Android tab failed to show the decoded frame")
 	}
-	if len(fitted) != 1 || fitted[0] != [2]int{2, 2} || !slices.Equal(centered, []int{0}) {
-		t.Fatalf("first frame fit requests: %v, centered displays: %v", fitted, centered)
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	childRuntime.SyncScopes()
+	if err := ui.SyncHTMLSystem("").Run(world); err != nil {
+		t.Fatal(err)
 	}
 	// Drive the focused text field through candidate cancellation and commit.
 	state, _ := world.GetResource[*input.State]()
@@ -298,7 +312,7 @@ esac
 		state.EndFrame()
 	}
 	frame()
-	sessionHost.ToggleFullscreen = func() { t.Fatal("IME key toggled fullscreen") }
+	host.ToggleFullscreen = func() { t.Fatal("IME key toggled fullscreen") }
 	m.fullscreen = true
 	state.ApplyTextComposition(input.TextComposition{Active: true, Text: "ni"})
 	state.PressKey(input.KeyEscape)
@@ -337,16 +351,16 @@ esac
 		if _, err := video.Write([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, byte(size[0])}); err != nil {
 			t.Fatal(err)
 		}
-		wait(func() bool { return fitted[len(fitted)-1] == size }, m.syncMirror)
+		wait(func() bool { return m.frame.width == size[0] && m.frame.height == size[1] }, m.syncMirror)
 	}
 	// Discovery must also wake an idle session without another video frame.
 	m.mirror.run.MouseButton(0, true, 1, 1)
 	m.mirror.run.MouseButton(0, false, 1, 1)
-	wait(func() bool { return m.window.State == rdpclient.StateConnected && m.mirror.run.display == 15 }, m.syncMirror)
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 15 }, m.syncMirror)
 	m.click(c, "display:0")
-	wait(func() bool { return m.window.State == rdpclient.StateConnected && m.mirror.run.display == 0 }, m.syncMirror)
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 0 }, m.syncMirror)
 	m.click(c, "display:7")
-	wait(func() bool { return m.window.State == rdpclient.StateConnected && m.mirror.run.display == 7 }, m.syncMirror)
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 7 }, m.syncMirror)
 	m.click(c, "screens-toggle")
 	if !m.mirror.picker {
 		t.Fatal("display picker did not open inside toolbar")
@@ -356,15 +370,12 @@ esac
 	if m.mirror.picker {
 		t.Fatal("display picker remained open after selection")
 	}
-	wait(func() bool { return m.mirror.run != old && m.window.State == rdpclient.StateConnected }, m.syncMirror)
+	wait(func() bool { return m.mirror.run != old && m.status.State == rdpclient.StateConnected }, m.syncMirror)
 	if done, _ := old.native.State(); !done {
 		t.Fatal("previous display still running")
 	}
 	if got := m.mirror.run.display; got != 15 {
 		t.Fatalf("selected display %d, want 15", got)
-	}
-	if !slices.Equal(centered, []int{0, 15, 0, 7, 15}) {
-		t.Fatalf("centered displays after rotations and switches: %v", centered)
 	}
 	if m.mirror.pinned {
 		t.Fatal("returning to follow mode left the manual pin active")
@@ -394,31 +405,30 @@ esac
 	if err := os.WriteFile(exited+".reject", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if nativeClose() {
-		t.Fatal("closing an app screen dismissed the session window")
+	m.click(c, "android-exit-app")
+	if m.mirror.exitResult == nil {
+		t.Fatal("close app button did not request task removal")
 	}
 	wait(func() bool { return m.mirror.exitResult == nil }, m.syncMirror)
 	if err := c.Content().SyncHTML(); err != nil {
 		t.Fatal(err)
 	}
-	if closed || m.mirror.display != 15 || !visible(m.node("toast")) {
+	if m.mirror.display != 15 || !visible(m.node("toast")) {
 		t.Fatal("failed task removal did not keep the app open and report the error")
 	}
 	if err := os.Remove(exited + ".reject"); err != nil {
 		t.Fatal(err)
 	}
-	if nativeClose() {
-		t.Fatal("retry closed the session window")
-	}
+	m.click(c, "android-exit-app")
 	pending := m.mirror.exitResult
-	if pending == nil || nativeClose() || m.mirror.exitResult != pending {
+	if pending == nil || !m.closeAndroidAppScreen() || m.mirror.exitResult != pending {
 		t.Fatal("repeated close did not wait for the pending task removal")
 	}
 	// The device may end the app stream as soon as its task disappears.
 	m.mirror.run.native.Close()
 	m.mirror.run.native.Wait()
 	wait(func() bool {
-		return m.mirror.run != nil && m.mirror.run.display == 0 && m.window.State == rdpclient.StateConnected && !m.mirror.returningHome
+		return m.mirror.run != nil && m.mirror.run.display == 0 && m.status.State == rdpclient.StateConnected && !m.mirror.returningHome
 	}, m.syncMirror)
 	if _, err := os.Stat(exited); err != nil {
 		t.Fatal("closing the app screen did not remove its task")
@@ -433,19 +443,52 @@ esac
 			t.Fatal("missing Home key on the built-in screen")
 		}
 	}
-	if closed || m.mirror.pinned || !nativeClose() {
+	if m.mirror.pinned || m.closeAndroidAppScreen() {
 		t.Fatal("the session should stay open until the built-in screen is closed")
 	}
-	// A normally closed session must also close its session window.
-	m.mirror.run.native.Close()
-	wait(func() bool { return closed }, m.syncMirror)
-	if err := childRuntime.Close(); err != nil {
+	args, err := os.ReadFile(videoArgsLog)
+	if err != nil {
 		t.Fatal(err)
 	}
-	session.DidClose(nil)
-	if len(launcher.sessionWindows) != 0 || !launcher.sessionLauncher() {
-		t.Fatal("closing the session window did not return the launcher to zero sessions")
+	launches := strings.Split(strings.TrimSpace(string(args)), "\n")
+	for _, launch := range launches {
+		if !strings.Contains(launch, " video_bit_rate=2500000 max_fps=30") {
+			t.Fatalf("Android video settings missing from server arguments: %s", launch)
+		}
 	}
+	m.click(c, "edit:"+h.ID)
+	m.input("field-android-bitrate", "")
+	m.input("field-android-fps", "0")
+	m.click(c, "edit-save")
+	m.click(c, "tab:"+h.ID)
+	old = m.mirror.run
+	m.click(c, "rdp-reconnect")
+	wait(func() bool { return m.mirror.run != old && m.status.State == rdpclient.StateConnected }, m.syncMirror)
+	for until := time.Now().Add(time.Second); ; {
+		args, err := os.ReadFile(videoArgsLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := strings.Split(strings.TrimSpace(string(args)), "\n")
+		if len(current) > len(launches) {
+			last := current[len(current)-1]
+			if strings.Contains(last, " video_bit_rate=") || strings.Contains(last, " max_fps=") {
+				t.Fatalf("default video settings should use scrcpy defaults: %s", last)
+			}
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("scrcpy did not start after reconnect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.mirror.run.native.Close()
+	wait(func() bool { return m.status.State == rdpclient.StateClosed }, m.syncMirror)
+	m.closeTab(h.ID)
+	if m.page != "hosts" || len(m.tabs) != 0 {
+		t.Fatal("Android tab did not close")
+	}
+
 }
 
 func buildTestMirrorLibrary(t *testing.T, dir string) {

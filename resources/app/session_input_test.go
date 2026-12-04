@@ -63,7 +63,7 @@ func (r *recordingKeyboard) KeyUp(key rdpclient.Key) {
 
 func TestDesktopKeyRepeat(t *testing.T) {
 	keyboard := &recordingKeyboard{}
-	m := &Mod{client: keyboard}
+	m := &Mod{connectionTab: &connectionTab{client: keyboard}}
 	key := input.KeyBackspace
 	scan, _ := rdpclient.Scancode(key)
 	for _, release := range []func(){func() { m.desktopKey(key, false) }, m.releaseDesktopInput} {
@@ -224,19 +224,29 @@ func TestRemoteInputStopsAtToolbarAndFrameEdges(t *testing.T) {
 				target.name, client.events, client.buttons, client.moves, client.wheel, c.Content().FocusedControl())
 		}
 	}
+	// The pointer can reenter the frame before native keyboard capture resumes.
+	capture.Active = func() bool { return false }
+	x, y = stage.X+stage.Width/2, stage.Y+stage.Height/2
+	client.buttons = nil
+	press(input.MouseLeft, scene.InputEventPress)
+	press(input.MouseLeft, scene.InputEventRelease)
+	if want := []mouseTransition{{0, true}, {0, false}}; !slices.Equal(client.buttons, want) {
+		t.Fatalf("mouse events without keyboard capture = %v, want %v", client.buttons, want)
+	}
 }
 
 // Exercise hit testing and native controls: sending EventClick directly skips
 // the pointer state that can survive hiding the remote page and its dialog.
 func TestSessionExitRestoresPointerInput(t *testing.T) {
-	for _, exit := range []string{"confirm", "window", "back"} {
+	for _, exit := range []string{"close-tab", "back"} {
 		t.Run(exit, func(t *testing.T) {
 			_, mod, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
 			host := store.Host{ID: "desktop", Name: "Windows", Address: "10.0.0.1", Port: 3389, User: "alice", Password: "secret", Width: 1920, Height: 1080}
 			if err := mod.vault.SaveHost(host); err != nil {
 				t.Fatal(err)
 			}
-			mod.selected = host.ID
+			tab := &connectionTab{selected: host.ID, client: rdpclient.New(nil), frame: &frameTexture{}}
+			mod.tabs = append(mod.tabs, tab)
 			state, _ := world.GetResource[*input.State]()
 			var pointerEvents ecs.MessageReader[scene.InputEvent]
 			var htmlEvents ecs.MessageReader[htmlui.Event]
@@ -272,7 +282,8 @@ func TestSessionExitRestoresPointerInput(t *testing.T) {
 			click := func(id string) {
 				t.Helper()
 				frame()
-				bounds, ok := mod.node(id).Bounds()
+				node, _ := mod.root.FindByID(id)
+				bounds, ok := node.Bounds()
 				if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
 					t.Fatalf("%s has no clickable bounds: %+v", id, bounds)
 				}
@@ -283,29 +294,23 @@ func TestSessionExitRestoresPointerInput(t *testing.T) {
 				frame()
 				frame()
 			}
-			click("nav-sessions")
-			if mod.page != "sessions" {
-				t.Fatal("initial navigation click did not work")
-			}
-			mod.route("rdp")
-			mod.connected = true
+			mod.activateTab(tab)
 			frame()
-			mod.layoutToolbar()
 			switch exit {
-			case "confirm":
-				click("rdp-close")
-				if mod.confirm != "disconnect" {
-					t.Fatal("disconnect click did not open confirmation")
+			case "close-tab":
+				closeID := "close:" + host.ID
+				click(closeID)
+				if mod.confirm != closeID {
+					t.Fatal("closing the tab did not open confirmation")
 				}
 				click("confirm-ok")
-			case "window":
-				if mod.closeRequested() {
-					t.Fatal("session window close should keep the app open")
+				if mod.tabFor(host.ID) != nil || tab.client.Status().State != rdpclient.StateClosed {
+					t.Fatal("closing the tab did not end the connection")
 				}
 			case "back":
-				click("rdp-back")
+				click("nav-home")
 			}
-			if mod.page != "sessions" {
+			if mod.page != "hosts" {
 				t.Fatalf("page after exit = %q", mod.page)
 			}
 			frame()
@@ -318,7 +323,7 @@ func TestSessionExitRestoresPointerInput(t *testing.T) {
 			if mod.page != "settings" {
 				t.Fatal("settings click stopped working after session exit")
 			}
-			click("nav-hosts")
+			click("connect:desktop")
 			if mod.page != "hosts" {
 				t.Fatal("hosts click stopped working after session exit")
 			}

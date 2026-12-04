@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/onix-engine/onix/module"
+	"github.com/onix-engine/onix/scene"
+	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/rustdesk"
@@ -44,6 +46,49 @@ func TestRustDeskUsesGlobalClipboardSetting(t *testing.T) {
 	}
 }
 
+func TestHostEditorScrollsExistingControlsWithCustomQualityFields(t *testing.T) {
+	host := &module.Host{}
+	launcher := &platform.DesktopWindow{}
+	defer launcher.Bind(host)()
+	c, mod, runtime, world := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
+	for _, id := range []string{"add-host", "protocol-rustdesk", "quality-custom"} {
+		mod.click(c, id)
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.SyncScopes()
+	root := c.Content().Root()
+	form, _ := htmlui.NodeByID(world, root, "form-content")
+	area, ok := form.ScrollContainer()
+	if !ok {
+		t.Fatal("missing editor scroll container")
+	}
+	scroll := world.GetMut[scene.UIScroll](area)
+	bottom := scroll.ViewportSize.Y() - scroll.ContentSize.Y()
+	if bottom >= 0 {
+		t.Fatal("custom quality fields should overflow the editor at this height")
+	}
+	for _, offset := range []float32{bottom, 0} {
+		world.GetMut[scene.UIScroll](area).Position[1] = offset
+		htmlui.SyncScrollContent(world)
+		if err := scene.SyncUIGlobalTransformSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"field-name", "quality-smooth", "quality-balanced", "quality-high", "quality-custom", "field-rustdesk-image-quality", "field-rustdesk-fps"} {
+			control, ok := htmlui.ControlByID(world, root, id)
+			if !ok {
+				t.Fatalf("missing control %s", id)
+			}
+			bounds, _ := mod.node(id).Bounds()
+			y := world.GetRef[scene.UIGlobalTransform](control).Matrix[13]
+			if want := bounds.Y + offset; y != want {
+				t.Errorf("%s at scroll offset %g: y=%g, want %g", id, offset, y, want)
+			}
+		}
+	}
+}
+
 func TestRustDeskHostAndSession(t *testing.T) {
 	target := os.Getenv("ONRDP_RUSTDESK_TEST_PEER")
 	connectedTest := target != "" && os.Getenv("ONRDP_RUSTDESK_LIB") != ""
@@ -63,12 +108,11 @@ func TestRustDeskHostAndSession(t *testing.T) {
 		network = rustdesk.Network{IDServer: "id.example:21116", RelayServer: "relay.example:21117", Key: "a+/b=", ForceRelay: true}
 	}
 
-	var session *platform.DesktopWindow
-	launcher := &platform.DesktopWindow{OpenSession: func(w *platform.DesktopWindow) { session = w }}
+	launcher := &platform.DesktopWindow{}
 	var clipboard string
-	host := &module.Host{RequestRender: func() {}, SetClipboardText: func(text string) bool {
+	host := &module.Host{RequestRender: func() {}, SetClipboardText: func(text string, complete func(bool)) {
 		clipboard = text
-		return true
+		complete(true)
 	}}
 	unbind := launcher.Bind(host)
 	defer unbind()
@@ -157,53 +201,40 @@ func TestRustDeskHostAndSession(t *testing.T) {
 	}
 	m.click(c, "edit-cancel")
 	m.click(c, "connect:"+record.ID)
-	if session == nil || session.Host.Protocol != store.RustDesk || session.Host.Password != "" || session.Host.RustDeskQuality != quality {
-		t.Fatal("RustDesk did not request an embedded session window")
-	}
-	wake := make(chan struct{}, 1)
-	childHost := &module.Host{SetWindowTitle: func(string) {}, RequestClose: func() {}, RequestRender: func() {
-		select {
-		case wake <- struct{}{}:
-		default:
-		}
-	}}
-	unbindChild := session.Bind(childHost)
-	defer unbindChild()
-	childContext, child, _, _ := mountRuntimeWithVault(t, 1024, 700, childHost, vault)
-	if child.page != "rdp" {
-		t.Fatal("session did not mount the remote desktop surface")
+	if m.page != "rdp" || len(m.tabs) != 1 || m.selected != record.ID {
+		t.Fatal("missing RustDesk tab")
 	}
 	timeout := time.After(10 * time.Second)
 	reconnected := false
 	for {
-		if err := child.Update(childContext, module.Tick{}); err != nil {
+		if err := m.Update(c, module.Tick{}); err != nil {
 			t.Fatal(err)
 		}
-		if connectedTest && child.status.State == rdpclient.StateConnected {
-			if child.frame == nil || child.frame.width == 0 || child.frame.height == 0 {
+		if connectedTest && m.status.State == rdpclient.StateConnected {
+			if m.frame == nil || m.frame.width == 0 || m.frame.height == 0 {
 				t.Fatal("the session received no pixels")
 			}
 			if !reconnected {
 				reconnected = true
-				child.click(childContext, "rdp-reconnect")
+				m.click(c, "rdp-reconnect")
 				continue
 			}
-			child.disconnect()
+			m.closeTab(m.selected)
 			return
 		}
-		if child.status.State == rdpclient.StateClosed {
+		if m.status.State == rdpclient.StateClosed {
 			if connectedTest {
-				t.Fatalf("RustDesk session failed: %v", child.status.Error)
+				t.Fatalf("RustDesk session failed: %v", m.status.Error)
 			}
-			if child.status.Error == nil {
+			if m.status.Error == nil {
 				t.Fatal("missing RustDesk core did not surface as an error")
 			}
 			return
 		}
 		select {
-		case <-wake:
+		case <-time.After(10 * time.Millisecond):
 		case <-timeout:
-			t.Fatalf("RustDesk session timed out: %+v", child.status)
+			t.Fatalf("RustDesk session timed out: %+v", m.status)
 		}
 	}
 }

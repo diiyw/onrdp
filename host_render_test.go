@@ -72,8 +72,7 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 			device.Activate()
 			canvas := graphics.NewCanvas2D(device, 1024, 700)
 			canvas.SetRasterScale(2)
-			restore := graphics.SetCurrentContextForTesting(canvas)
-			defer func() { device.Destroy(); previous.Activate(); restore() }()
+			defer func() { device.Destroy(); previous.Activate() }()
 
 			app := onix.NewApp()
 			app.Context = &window.Context{Device: device, Width: 2048, Height: 1400}

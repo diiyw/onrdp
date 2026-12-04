@@ -4,13 +4,13 @@
 
 **Native remote desktop client · No Electron · No WebView**
 
-Manage **RDP and VNC remote desktops**, **RustDesk connections**, and **Android screen mirroring and control** in one app on Windows, macOS, and Linux. Onix renders the interface natively, and FreeRDP handles RDP connections.
+Manage **RDP and VNC remote desktops**, **SSH terminals**, **RustDesk connections**, and **Android screen mirroring and control** in one app on Windows, macOS, and Linux. Onix renders the interface natively, and FreeRDP handles RDP connections.
 
 **[Download OnRDP](https://github.com/diiyw/onrdp/releases/latest)** · [Installation](#installation) · [Connection guide](#add-your-first-host)
 
 If OnRDP is useful to you, consider giving it a **Star** on GitHub.
 
-![OnRDP host list showing Android, RDP, and RustDesk connections in the Simplified Chinese interface](docs/onrdp-screenshot.png)
+![OnRDP host list and RDP host details with SSH and VNC tabs open](docs/onrdp-screenshot.png)
 
 ## Installation
 
@@ -34,9 +34,9 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 
 ## Add your first host
 
-1. In OnRDP, go to **All hosts**, click **Add host**, and select **RDP**, **VNC**, **RustDesk**, or **Android**.
+1. In OnRDP, go to **All hosts**, click **Add host**, and select **RDP**, **SSH**, **VNC**, **RustDesk**, or **Android**.
 2. Give the host a name and enter the connection details below. You can also assign it to a group.
-3. Click **Save**, then click the newly added host in the list to connect.
+3. Click **Save**, then double-click the newly added host in the list to connect.
 
 ### Connect to Windows with RDP
 
@@ -45,6 +45,16 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 3. Enter your Windows username and password. Fill in **Domain** if you use a domain account.
 
 RDP uses TLS and Network Level Authentication (NLA). OnRDP currently skips server certificate verification. Connect only to trusted hosts on trusted networks.
+
+### Open an SSH terminal
+
+1. Select **SSH**, enter the server address, username and port (default `22`).
+2. Enter the account password, or enter the path to a local private key and its passphrase if encrypted.
+3. Save the host and double-click it. On first connection, compare the SHA-256 fingerprint with the server administrator’s copy before confirming. OnRDP remembers the key for that address and port and stops the connection if it changes.
+
+For hosts that use TOTP, export just the SSH account from Google Authenticator and import its QR image (PNG or JPEG) when adding or editing the host. You can also paste an `otpauth-migration://offline?data=…` export link or an `otpauth://totp/…` setup link. OnRDP stores the secret in the system credential store. If you enable **Automatically submit verification codes** for the host, OnRDP sends the code directly when the server asks only for a verification code. With **Autofill verification codes**, OnRDP fills the code when the login dialog appears. You can also enter codes by hand.
+
+The terminal opens in a tab. Use the mouse wheel to scroll through output. With clipboard sharing enabled, paste with `Ctrl+Shift+V` or `⌘V` on macOS.
 
 ### Connect with VNC
 
@@ -76,13 +86,29 @@ RustDesk supports single-display streaming and keyboard and mouse control. RustD
 2. In a terminal on your computer, run `adb pair IP:PAIRING_PORT` and enter the pairing code when prompted. If the terminal cannot find `adb`, install Android SDK Platform-Tools and run ADB from that directory. [Android wireless debugging guide](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)
 3. Return to the main **Wireless debugging** screen and find **IP address & port**. In OnRDP, choose **Wireless connection** and enter that IP address and **connection port** in **Wireless debugging address**. The pairing port from step 2 is only for pairing.
 
-## Manage hosts and sessions
+## Manage hosts and connection tabs
 
-- Use the search box in the upper right to find hosts by name, address, or group. Click the star beside a host to add it to **Favorites**, or click the pencil to edit or delete it.
-- Each connection opens in its own window. Open additional hosts from the main window, or select **Sessions** to see and disconnect active sessions. Closing the main window ends all sessions.
-- A focused **RDP** or **RustDesk** session sends keyboard and mouse events to the remote desktop while the pointer is over the image. Typing uses the remote desktop’s layout and input method. Move the pointer onto the floating toolbar, into the margins, or outside the window to resume local control. Use the toolbar to enter or leave full screen or send remote shortcuts. On macOS, shortcuts reserved by the system, such as `Command+Tab`, stay local. On Wayland, shortcut capture depends on the compositor allowing XWayland keyboard grabs.
-- **Android** mirroring follows the active display by default. Use **Switch display** in the toolbar to keep mirroring a specific display. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files into the mirroring window to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. Audio plays on the Android device.
+- Search the sidebar by host name, address, or group. Click a host to see its details on the right. Select **Edit** to change or delete it. Use the arrow at the edge of the sidebar to collapse or expand it.
+- Click **+** in the title bar to connect to a saved host. Hover over or click a group to open its submenu. Connection tabs use the full area below the title bar. Click **Home** to the left of **+** to return to the current host list.
+- Double-click a host to open its connection tab. Each tab shows its host’s initial on a colored badge. Click the tab to switch, or hover over it and click × on the right to disconnect. Other tabs stay connected. Closing the main window ends all connections.
+- Select **Full screen** on a session toolbar to move that tab into its own window. The main window stays available for the host list and other tabs. Use the handle to move the floating toolbar, or select **Windowed** to return the live session to the tab strip. On macOS, move the pointer to the top of the screen to reveal the system window controls. Pressing `Esc` quits OnRDP and ends all connections.
+- A focused **RDP** or **RustDesk** session sends keyboard and mouse events to the remote desktop while the pointer is over the image. Typing uses the remote desktop’s layout and input method. Move the pointer onto the toolbar at the right of the tab strip, into the margins, or outside the window to resume local control. Use the toolbar to send remote shortcuts. On macOS, shortcuts reserved by the system, such as `Command+Tab`, stay local. On Wayland, shortcut capture depends on the compositor allowing XWayland keyboard grabs.
+- **Android** mirroring follows the active display by default. Use **Switch display** in the toolbar to keep mirroring a specific display. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. Audio plays on the Android device.
 - In **Settings**, change the theme or language and manage automatic reconnection and clipboard sync. OnRDP stores hosts and credentials in the local encrypted vault.
+
+## MCP
+
+In **Settings → MCP**, enter the listen IP and port, enable the MCP server, and save. The server starts disabled with the default URL `http://127.0.0.1:8765/mcp`. Use that URL in a client that supports Streamable HTTP and put the **Access token** in the `Authorization: Bearer <token>` header. OnRDP uses the saved listener settings while the app is running.
+
+| Tool | Arguments and result |
+| --- | --- |
+| `list_hosts` | Returns the IDs, names, protocols, addresses, and groups of saved hosts. |
+| `connect_host` | Takes `host_id`, opens or reuses a connection, and returns its current state. |
+| `send_keyboard` | Takes `host_id` and either `text` or `keys`, such as `["Ctrl", "Alt", "Delete"]`. |
+| `click_mouse` | Takes `host_id`, screenshot pixel coordinates `x` and `y`, and an optional `button` (`left`, `right`, or `middle`). The origin is the top-left pixel at `(0, 0)`. |
+| `take_screenshot` | Takes `host_id` and returns the current screen as a PNG image. |
+
+Use the host ID from `list_hosts` with `connect_host`. Once the session connects, it can receive input and return screenshots. Confirm SSH host keys in the OnRDP window on first connection. SSH clicks reach terminal programs that enable mouse reporting.
 
 ## Troubleshooting
 

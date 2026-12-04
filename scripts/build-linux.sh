@@ -6,7 +6,7 @@ if [[ "$(go env GOOS)/$(go env GOARCH)" != linux/amd64 ]]; then
     echo 'The official Linux scrcpy package requires linux/amd64.' >&2
     exit 1
 fi
-go run github.com/onix-engine/onix/editor/cmd/onix@v0.1.10 build -platform linux -mode release "$root"
+go run github.com/onix-engine/onix/editor/cmd/onix@v0.6.0 build -platform linux -mode release "$root"
 out="$root/dist/linux"
 archive=onrdp-linux-amd64.tar.gz
 stage="$(mktemp -d "$out/.bundle.XXXXXX")"

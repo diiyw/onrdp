@@ -45,7 +45,7 @@ func TestTextBindingsExistInPage(t *testing.T) {
 // Dynamic ids are produced by prefixing a template id with an action name.
 func TestDynamicIDsUseTemplatePrefixes(t *testing.T) {
 	ids := pageIDs(t)
-	for _, template := range []string{"host-connect", "host-edit", "host-favorite", "session-open", "session-close"} {
+	for _, template := range []string{"host-connect", "tab-name", "tab-close"} {
 		if !ids[template] {
 			t.Fatalf("template %q is missing from app.html", template)
 		}
@@ -60,7 +60,7 @@ func TestDynamicIDsUseTemplatePrefixes(t *testing.T) {
 // the previous screen visible.
 func TestRoutedPagesExist(t *testing.T) {
 	ids := pageIDs(t)
-	for _, page := range []string{"hosts", "sessions", "settings", "edit", "rdp"} {
+	for _, page := range []string{"hosts", "settings", "edit", "rdp"} {
 		if !ids[page+"-page"] {
 			t.Fatalf("page %q has no section", page)
 		}

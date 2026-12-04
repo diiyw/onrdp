@@ -10,6 +10,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=onrdp-windows-amd64-setup
+SetupIconFile={#BundleDir}\onrdp.ico
 UninstallDisplayIcon={app}\onrdp.exe
 
 [Files]

@@ -7,22 +7,31 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
+	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/rdpclient"
 )
 
+type tabToolbar struct{ collapsed, keys, info bool }
+
 type floatingToolbar struct {
+	width              int
 	x, y, grabX, grabY float32
 	positioned         bool
 	dragging           bool
-	collapsed          bool
-	keys, info         bool
+	tooltip            toolbarTooltip
+	renderedTooltip    toolbarTooltip
+}
+
+type toolbarTooltip struct {
+	text string
+	x, y float32
 }
 
 var toolbarLabels = []struct{ id, key string }{
 	{"rdp-drag", "移动工具条"},
 	{"rdp-toolbar-toggle", "收起工具条"},
-	{"rdp-back", "返回会话"},
 	{"android-back", "返回"},
+	{"android-exit-app", "关闭应用"},
 	{"android-key:home", "主屏幕"},
 	{"android-key:recents", "最近任务"},
 	{"android-key:volume-down", "音量减"},
@@ -34,7 +43,6 @@ var toolbarLabels = []struct{ id, key string }{
 	{"rdp-fullscreen", "全屏"},
 	{"rdp-reconnect", "重连"},
 	{"rdp-keys-toggle", "远程快捷键"},
-	{"rdp-close", "断开"},
 	{"key-cad", "Ctrl+Alt+Del"},
 	{"key-alt-tab", "Alt+Tab"},
 	{"key-win", "Win"},
@@ -50,31 +58,64 @@ func (m *Mod) toolbarLabel(id, key string) {
 	m.node(id).SetAttribute("title", label)
 }
 
+// Onix renders SVG images as textures. Switch both variants when an action changes.
+func setThemedIcon(root module.HTMLNode, id, name string) {
+	light, _ := root.FindByID(id)
+	dark, _ := root.FindByID(id + "-dark")
+	light.SetAttribute("src", "icons/"+name+".svg")
+	dark.SetAttribute("src", "icons/"+name+"-dark.svg")
+}
+
 func (m *Mod) renderToolbar() {
-	class := "rdp-toolbar"
-	label, icon := "收起工具条", "collapse"
+	showExitApp := m.mirror != nil && m.mirror.display != 0 && m.status.State == rdpclient.StateConnected
+	label, icon := "收起工具条", "chevron"
 	if m.toolbar.collapsed {
-		class += " collapsed"
-		label, icon = "展开工具条", "expand"
+		label, icon = "展开工具条", "back"
 	}
-	if m.toolbar.dragging {
-		class += " dragging"
+	// Explicit width keeps the native flex layout from shrinking nested icon buttons to zero.
+	count := 1
+	session := m.window.IsSession()
+	if session {
+		count++
 	}
-	m.class("rdp-toolbar", class)
+	if !m.toolbar.collapsed {
+		count += 2 // Information and reconnect.
+		if m.host == nil || m.host.ToggleFullscreen != nil {
+			count++
+		}
+		if m.client != nil || m.mirror != nil {
+			count++
+		}
+		if m.mirror != nil {
+			count++
+		}
+		if showExitApp {
+			count++
+		}
+	}
+	m.floatingToolbar.width = count*28 + (count-1)*2
+	m.hide("rdp-drag", !session)
+	m.layoutToolbar()
 	m.toolbarLabel("rdp-toolbar-toggle", label)
 	m.node("rdp-toolbar-toggle").SetAttribute("aria-expanded", strconv.FormatBool(!m.toolbar.collapsed))
-	m.node("rdp-toolbar-toggle-icon").SetAttribute("src", "icons/toolbar-"+icon+".svg")
+	setThemedIcon(m.node("rdp-toolbar-toggle"), "rdp-toolbar-toggle-icon", icon)
 	m.hide("rdp-tools", m.toolbar.collapsed)
 	showScreens := m.mirror != nil && m.mirror.picker && !m.toolbar.collapsed
 	m.hide("screens-toggle", m.mirror == nil)
 	m.hide("screens-panel", !showScreens)
 	m.node("screens-toggle").SetAttribute("aria-expanded", strconv.FormatBool(showScreens))
-	showKeys := !m.toolbar.collapsed && m.toolbar.keys
+	showKeys := !m.toolbar.collapsed && m.toolbar.keys && m.ssh == nil
+	m.hide("rdp-keys-toggle", m.ssh != nil || (m.client == nil && m.mirror == nil))
+	m.hide("android-exit-app", !showExitApp)
+	m.hide("tool-panels", m.page != "rdp" || (!showScreens && !showKeys && (m.toolbar.collapsed || !m.toolbar.info)))
 	m.hide("l10n-43", !showKeys || m.mirror != nil)
 	m.hide("android-keys", !showKeys || m.mirror == nil)
 	if m.mirror != nil {
 		m.toolbarLabel("rdp-keys-toggle", "安卓按键")
 		m.node("rdp-keys-toggle").SetAttribute("aria-controls", "android-keys")
+	} else {
+		m.toolbarLabel("rdp-keys-toggle", "远程快捷键")
+		m.node("rdp-keys-toggle").SetAttribute("aria-controls", "l10n-43")
 	}
 	m.hide("rdp-info", m.toolbar.collapsed || !m.toolbar.info)
 	m.node("rdp-keys-toggle").SetAttribute("aria-pressed", strconv.FormatBool(m.toolbar.keys))
@@ -88,85 +129,85 @@ func (m *Mod) renderToolbar() {
 	m.class("rdp-dot", dot)
 }
 
-// Read actual layout sizes: the keys and details can change the toolbar's
-// height, and resizing/fullscreen must never strand it outside the window.
 func (m *Mod) layoutToolbar() {
-	page, ok := m.node("rdp-page").Bounds()
-	bar, found := m.node("rdp-toolbar").Bounds()
-	if !ok || !found || bar.Width <= 0 || bar.Height <= 0 {
+	bar := m.node("rdp-toolbar")
+	position := &m.floatingToolbar
+	style := fmt.Sprintf("width:%dpx", position.width)
+	if !position.positioned {
+		bar.SetAttribute("style", style)
 		return
 	}
-	if !m.toolbar.positioned {
-		m.positionToolbar((page.Width-bar.Width)/2, 12)
-		return
+	page, _ := m.node("shell").Bounds()
+	bounds, _ := bar.Bounds()
+	width := float32(position.width)
+	position.x = max(0, min(position.x, page.Width-width))
+	position.y = max(0, min(position.y, page.Height-bounds.Height))
+	bar.SetAttribute("style", fmt.Sprintf("%s;left:%.2fpx;top:%.2fpx;right:auto", style, position.x, position.y))
+
+	panel := m.node("tool-panels")
+	if panelBounds, ok := panel.Bounds(); ok && panelBounds.Width > 0 {
+		left := max(0, min(position.x+width-panelBounds.Width, page.Width-panelBounds.Width))
+		top := position.y + bounds.Height + 4
+		if top+panelBounds.Height > page.Height {
+			top = max(0, position.y-panelBounds.Height-4)
+		}
+		panel.SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx;right:auto", left, top))
 	}
-	m.positionToolbar(m.toolbar.x, m.toolbar.y)
 }
 
-func (m *Mod) positionToolbar(x, y float32) {
-	page, ok := m.node("rdp-page").Bounds()
-	bar, found := m.node("rdp-toolbar").Bounds()
-	if !ok || !found {
-		return
-	}
-	x = max(0, min(x, page.Width-bar.Width))
-	y = max(0, min(y, page.Height-bar.Height))
-	if m.toolbar.positioned && x == m.toolbar.x && y == m.toolbar.y {
-		return
-	}
-	m.toolbar.x, m.toolbar.y = x, y
-	m.toolbar.positioned = true
-	left := strconv.FormatFloat(float64(x), 'f', -1, 32)
-	top := strconv.FormatFloat(float64(y), 'f', -1, 32)
-	m.node("rdp-toolbar").SetAttribute("style", "left:"+left+"px;top:"+top+"px")
-}
-
-func containsPoint(rect module.Rect, x, y float32) bool {
+func containsPoint(rect htmlui.Rect, x, y float32) bool {
 	return rect.Width > 0 && rect.Height > 0 && x >= rect.X && y >= rect.Y && x < rect.X+rect.Width && y < rect.Y+rect.Height
 }
 
 func (m *Mod) overLocalUI(x, y float32) bool {
-	if m.confirm != "" {
+	if m.confirm != "" || m.picker != nil || m.floatingToolbar.dragging {
 		return true
 	}
-	bar, ok := m.node("rdp-toolbar").Bounds()
-	return ok && containsPoint(bar, x, y)
+	for _, id := range []string{"titlebar", "rdp-toolbar", "tool-panels", "sidebar", "sidebar-toggle"} {
+		if r, ok := m.node(id).Bounds(); ok && containsPoint(r, x, y) {
+			return true
+		}
+	}
+	return false
 }
 
-// Intercept local gestures before the remote session sees them. The engine
-// captures the drag handle, so moves/releases still arrive outside its box.
 func (m *Mod) toolbarPointer(event scene.InputEvent) bool {
-	if m.toolbar.dragging {
+	position := &m.floatingToolbar
+	if position.dragging {
 		switch event.Kind {
 		case scene.InputEventMove:
-			page, _ := m.node("rdp-page").Bounds()
-			m.positionToolbar(event.X-page.X-m.toolbar.grabX, event.Y-page.Y-m.toolbar.grabY)
-		case scene.InputEventRelease, scene.InputEventCancel:
-			m.toolbar.dragging = false
-			m.renderToolbar()
-			m.focusInput = true
+			page, _ := m.node("shell").Bounds()
+			position.x, position.y = event.X-page.X-position.grabX, event.Y-page.Y-position.grabY
+			position.positioned = true
+			m.layoutToolbar()
+		case scene.InputEventRelease:
+			if event.Button == input.MouseLeft {
+				position.dragging = false
+			}
+		case scene.InputEventCancel:
+			position.dragging = false
 		}
 		return true
 	}
 	if m.confirm != "" {
-		m.hide("rdp-tooltip", true)
+		m.hideToolbarTooltip()
 		return false // pointer() still releases any remote button held before the dialog.
 	}
-	if event.Kind == scene.InputEventPress && event.Button == input.MouseLeft {
-		handle, ok := m.node("rdp-drag").Bounds()
-		if ok && containsPoint(handle, event.X, event.Y) {
+	if m.window.IsSession() && event.Kind == scene.InputEventPress && event.Button == input.MouseLeft {
+		handle, _ := m.node("rdp-drag").Bounds()
+		if containsPoint(handle, event.X, event.Y) {
+			m.releaseDesktopInput()
 			bar, _ := m.node("rdp-toolbar").Bounds()
-			m.toolbar.grabX, m.toolbar.grabY = event.X-bar.X, event.Y-bar.Y
-			m.toolbar.dragging = true
-			m.renderToolbar()
-			m.hide("rdp-tooltip", true)
+			position.grabX, position.grabY = event.X-bar.X, event.Y-bar.Y
+			position.dragging = true
+			m.hideToolbarTooltip()
 			return true
 		}
 	}
 	if event.Kind == scene.InputEventMove || event.Kind == scene.InputEventEnter {
-		m.toolbarTooltip(event.X, event.Y)
+		m.updateToolbarTooltip(event.X, event.Y)
 	} else {
-		m.hide("rdp-tooltip", true)
+		m.hideToolbarTooltip()
 	}
 	// Releasing a remote drag over the toolbar must release its remote button.
 	if event.Kind == scene.InputEventRelease || event.Kind == scene.InputEventCancel {
@@ -180,9 +221,9 @@ func (m *Mod) toolbarPointer(event scene.InputEvent) bool {
 }
 
 // Onix treats title as metadata, so provide a rendered hover hint as well.
-func (m *Mod) toolbarTooltip(x, y float32) {
+func (m *Mod) updateToolbarTooltip(x, y float32) {
+	m.hideToolbarTooltip()
 	if !m.overLocalUI(x, y) {
-		m.hide("rdp-tooltip", true)
 		return
 	}
 	for _, item := range toolbarLabels {
@@ -198,17 +239,38 @@ func (m *Mod) toolbarTooltip(x, y float32) {
 		} else if item.id == "rdp-keys-toggle" && m.mirror != nil {
 			label = "安卓按键"
 		}
-		page, _ := m.node("rdp-page").Bounds()
-		bar, _ := m.node("rdp-toolbar").Bounds()
+		page, _ := m.node("shell").Bounds()
 		tipX := max(0, min(bounds.X-page.X+bounds.Width/2-95, page.Width-190))
-		tipY := bar.Y - page.Y + bar.Height + 6
+		tipY := bounds.Y - page.Y + bounds.Height + 6
 		if tipY+32 > page.Height {
-			tipY = max(0, bar.Y-page.Y-38)
+			tipY = max(0, bounds.Y-page.Y-38)
 		}
-		m.text("rdp-tooltip", m.tr(label))
-		m.node("rdp-tooltip").SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx", tipX, tipY))
-		m.hide("rdp-tooltip", false)
+		m.floatingToolbar.tooltip = toolbarTooltip{text: m.tr(label), x: tipX, y: tipY}
 		return
 	}
-	m.hide("rdp-tooltip", true)
+}
+
+func (m *Mod) hideToolbarTooltip() {
+	m.floatingToolbar.tooltip = toolbarTooltip{}
+}
+
+func (m *Mod) syncToolbarTooltip(c *module.Context) error {
+	bar := &m.floatingToolbar
+	tip := bar.tooltip
+	if tip == bar.renderedTooltip {
+		return nil
+	}
+	node := m.node("rdp-tooltip")
+	if tip.text != "" {
+		node.SetText(tip.text)
+		node.SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx", tip.x, tip.y))
+	}
+	node.SetHidden(tip.text == "")
+	// Apply tooltip layout before Onix processes CSS hover events. A pending
+	// tooltip layout can otherwise leave the previous button's background painted.
+	if err := c.Content().SyncHTML(); err != nil {
+		return err
+	}
+	bar.renderedTooltip = tip
+	return nil
 }

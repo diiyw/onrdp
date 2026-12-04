@@ -3,77 +3,87 @@
 package main
 
 import (
-	"image"
 	"io/fs"
-	"math"
+	"runtime"
 
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/project"
+	"github.com/onix-engine/onix/render"
 	"github.com/onix-engine/onix/ui"
 	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
-	"onrdp/internal/store"
 )
 
+const windowCornerRadius = 16
+
 func runProject(plan project.ProjectPlan, source fs.FS) error {
+	plan.Spec.Viewport.Mode = window.ViewportModeAdaptive
+	plan.Spec.Viewport.Width, plan.Spec.Viewport.Height = 1, 1
+	plan.Spec.Window.Decorations = window.DecorationNone
+	// A positive title bar height embeds AppKit's standard buttons in the tab strip.
+	plan.Spec.Window.TitleBarHeight = 40
+	plan.Spec.Window.CornerRadius = windowCornerRadius
+	if runtime.GOOS == "linux" && render.CompiledBackend == render.BackendVulkan {
+		// Wayland composites the transparent pixels outside the corner mask.
+		plan.Spec.Window.Transparent = true
+	}
 	var application onix.Application
 	keyboards := desktopKeyboards{windows: make(map[*keyboardCapture]struct{})}
 	var pending []*platform.DesktopWindow
-	launcher := &platform.DesktopWindow{OpenSession: func(w *platform.DesktopWindow) {
+	launcher := &platform.DesktopWindow{OpenFullscreen: func(w *platform.DesktopWindow) {
 		pending = append(pending, w)
 	}}
+	polls := make(map[*platform.DesktopWindow]func())
+	var launcherContext *window.Context
 	add := func(w *platform.DesktopWindow) error {
 		windowPlan := plan
-		configureWindow(&windowPlan.Spec, w)
+		if w.IsSession() {
+			windowPlan.Spec.Window.Decorations = window.DecorationSystem
+			windowPlan.Spec.Window.TitleBarHeight = 0
+			windowPlan.Spec.Window.CornerRadius = 0
+			windowPlan.Spec.Window.Transparent = false
+		}
 		app, err := newProjectWindow(windowPlan, source, w)
 		if err != nil {
 			return err
 		}
-		if w.Host.Protocol == store.Android {
-			w.FitFrame = androidWindowFitter(app.Context)
-		} else if w.Host.ID != "" {
-			w.Center = func() { placeWindow(app.Context, 0, 0, true) }
+		if w == launcher {
+			launcherContext = app.Context
 		}
-		var keyboard *keyboardCapture
+		keyboard := installWindowKeyboard(app, w, &keyboards)
+		poll, release := observeWindow(app.Context, launcherContext, w)
+		polls[w] = poll
+		w.RequestClose = func() { app.RequestClose() }
 		if err := application.Add(app, func() {
 			keyboards.remove(keyboard)
+			release()
+			delete(polls, w)
 			w.DidClose(nil)
 		}); err != nil {
+			keyboards.remove(keyboard)
+			release()
+			delete(polls, w)
 			app.Destroy()
 			return err
 		}
-		if w.Host.ID != "" {
-			w.Activate = func() { activateWindow(app.Context) }
-			w.Minimized = func() bool { return windowMinimized(app.Context) }
-		}
-		if w.Keyboard.Ready != nil {
-			focused, pointer, grab := nativeKeyboard(app.Context)
-			wakeAt := app.WakeAt
-			if pointer == nil {
-				wakeAt = nil
-				pointer = func() (float32, float32, bool) {
-					state, _ := app.World.GetResource[*input.State]()
-					p := state.Pointer()
-					return p.X, p.Y, p.Device == input.PointerDeviceMouse
-				}
-			}
-			keyboard = &keyboardCapture{session: &w.Keyboard, focused: focused, pointer: pointer, grab: grab, wakeAt: wakeAt}
-			w.Keyboard.Active = keyboard.ready
-			w.Keyboard.Blur = func() { ui.FocusControl(app.World, 0) }
-			keyboards.windows[keyboard] = struct{}{}
-			app.AddInputHandler(input.PhaseGlobal, keyboards.handler(keyboard))
+		if w.IsSession() {
+			app.SetMouseCaptured(false)
+			app.ToggleFullscreen()
 		}
 		return nil
 	}
 	if err := add(launcher); err != nil {
 		return err
 	}
-	// Opening a window switches the current render device. Finish the input
-	// and rendering of all existing windows before mounting the next one.
 	application.BetweenFrames = func() error {
+		for _, poll := range polls {
+			poll()
+		}
+		// Creating a native surface switches render devices. Finish the
+		// current window's input and draw before mounting another.
 		for _, w := range pending {
-			if w.Closing {
+			if w.Closing() {
 				w.DidClose(nil)
 			} else if err := add(w); err != nil {
 				w.DidClose(err)
@@ -87,33 +97,24 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 	return application.Run()
 }
 
-func configureWindow(spec *project.ProjectSpec, w *platform.DesktopWindow) {
-	if w.Host.ID == "" || w.Host.Protocol == store.Android {
-		// Keep toolbar controls at their logical size in narrow portrait windows.
-		spec.Viewport.Mode = window.ViewportModeAdaptive
-		spec.Viewport.Width, spec.Viewport.Height = 1, 1
-		return
-	}
-	spec.Viewport.Mode = window.ViewportModeExpand
-}
-
-func androidWindowFitter(ctx *window.Context) func(int, int, bool) bool {
-	var bounds, last image.Point
-	return func(width, height int, center bool) bool {
-		w, h := ctx.GetViewport()
-		current := image.Pt(w, h)
-		limit := bounds
-		if current != last || limit.X == 0 {
-			// Adopt manual resizes, but retain the same bounding box across
-			// automatic landscape/portrait switches to avoid progressive shrinkage.
-			limit = current
+func installWindowKeyboard(app *onix.App, w *platform.DesktopWindow, keyboards *desktopKeyboards) *keyboardCapture {
+	var keyboard *keyboardCapture
+	if w.Keyboard.Ready != nil {
+		focused, pointer, grab := nativeKeyboard(app.Context)
+		wakeAt := app.WakeAt
+		if pointer == nil {
+			wakeAt = nil
+			pointer = func() (float32, float32, bool) {
+				state, _ := app.World.GetResource[*input.State]()
+				p := state.Pointer()
+				return p.X, p.Y, p.Device == input.PointerDeviceMouse
+			}
 		}
-		scale := min(float64(limit.X)/float64(width), float64(limit.Y)/float64(height))
-		size := image.Pt(max(1, int(math.Round(float64(width)*scale))), max(1, int(math.Round(float64(height)*scale))))
-		if !placeWindow(ctx, size.X, size.Y, center) {
-			return false
-		}
-		bounds, last = limit, size
-		return true
+		keyboard = &keyboardCapture{session: &w.Keyboard, focused: focused, pointer: pointer, grab: grab, wakeAt: wakeAt}
+		w.Keyboard.Active = keyboard.ready
+		w.Keyboard.Blur = func() { ui.FocusControl(app.World, 0) }
+		keyboards.windows[keyboard] = struct{}{}
+		app.AddInputHandler(input.PhaseGlobal, keyboards.handler(keyboard))
 	}
+	return keyboard
 }

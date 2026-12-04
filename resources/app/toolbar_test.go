@@ -1,8 +1,6 @@
 package app
 
 import (
-	"fmt"
-	"math"
 	"strings"
 	"testing"
 
@@ -10,172 +8,111 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
+	"github.com/onix-engine/onix/ui"
 	"onrdp/internal/rdpclient"
 )
 
-func TestFloatingToolbarKeepsDesktopFullSize(t *testing.T) {
-	for _, size := range [][2]int{{320, 640}, {420, 780}, {1024, 700}, {1800, 600}} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			context, mod := mountFixtureSize(t, size[0], size[1])
-			mod.route("rdp")
-			sync := func() {
-				t.Helper()
-				if err := context.Content().SyncHTML(); err != nil {
-					t.Fatal(err)
-				}
-				mod.layoutToolbar()
-				if err := context.Content().SyncHTML(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, action := range []string{"", "rdp-keys-toggle", "rdp-info-toggle", "rdp-toolbar-toggle", "rdp-toolbar-toggle"} {
-				mod.click(context, action)
-				sync()
-				stage, _ := mod.node("rdp-stage").Bounds()
-				if stage.X != 0 || stage.Y != 0 || stage.Width != float32(size[0]) || stage.Height != float32(size[1]) {
-					t.Fatalf("%s: desktop no longer fills the content area: %+v", action, stage)
-				}
-				overlay, _ := mod.node("rdp-overlay").Bounds()
-				if overlay != stage {
-					t.Fatalf("connection overlay does not fill stage: %+v in %+v", overlay, stage)
-				}
-				bar, _ := mod.node("rdp-toolbar").Bounds()
-				if bar.X < 0 || bar.Y < 0 || bar.X+bar.Width > stage.Width+.01 || bar.Y+bar.Height > stage.Height+.01 {
-					t.Fatalf("%s: toolbar outside desktop: %+v", action, bar)
-				}
-				if visible(mod.node("rdp-tools")) == mod.toolbar.collapsed || visible(mod.node("l10n-43")) != (mod.toolbar.keys && !mod.toolbar.collapsed) {
-					t.Fatalf("%s: incorrect collapsed/expanded state", action)
-				}
-				for _, item := range toolbarLabels {
-					if !visible(mod.node(item.id)) {
-						continue
-					}
-					button, _ := mod.node(item.id).Bounds()
-					if button.X < bar.X || button.Y < bar.Y || button.X+button.Width > bar.X+bar.Width || button.Y+button.Height > bar.Y+bar.Height {
-						t.Fatalf("%s: button %s escaped toolbar: %+v in %+v", action, item.id, button, bar)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestAndroidToolbarFitsVisibleButtons(t *testing.T) {
-	for _, width := range []int{320, 390, 900} {
-		t.Run(fmt.Sprint(width), func(t *testing.T) {
-			context, mod := mountFixtureSize(t, width, 700)
-			mod.route("rdp")
-			mod.hide("rdp-back", true)
-			mod.mirror = &androidMirror{}
-			mod.status.State = rdpclient.StateConnected
-			mod.text("rdp-title", strings.Repeat("Android ", 30))
-			if _, ok := mod.root.FindByID("android-exit-app"); ok {
-				t.Fatal("toolbar still contains the exit app button")
-			}
-			for _, state := range []struct{ keys, info, collapsed bool }{
-				{}, {keys: true}, {info: true}, {keys: true, collapsed: true}, {},
-			} {
-				mod.toolbar.keys, mod.toolbar.info, mod.toolbar.collapsed = state.keys, state.info, state.collapsed
-				mod.renderToolbar()
-				if err := context.Content().SyncHTML(); err != nil {
-					t.Fatal(err)
-				}
-				showKeys := state.keys && !state.collapsed
-				if visible(mod.node("android-back")) != showKeys {
-					t.Fatalf("%+v: Android Back visibility does not match the Android buttons panel", state)
-				}
-				if showKeys {
-					back, _ := mod.node("android-back").Bounds()
-					home, _ := mod.node("android-key:home").Bounds()
-					if back.Y != home.Y || back.X+back.Width > home.X {
-						t.Fatalf("Android Back should appear before Home in the same row: Back %+v, Home %+v", back, home)
-					}
-				}
-				first, _ := mod.node("rdp-drag").Bounds()
-				last, _ := mod.node("rdp-close").Bounds()
-				if state.collapsed {
-					last, _ = mod.node("rdp-toolbar-toggle").Bounds()
-				}
-				bar, _ := mod.node("rdp-toolbar").Bounds()
-				leftInset := first.X - bar.X
-				rightInset := (bar.X + bar.Width) - (last.X + last.Width)
-				if bar.X+bar.Width > float32(width) || last.Y != first.Y || math.Abs(float64(rightInset-leftInset)) > 0.01 {
-					t.Fatalf("%+v: toolbar does not fit its buttons: first %+v, last %+v, bar %+v", state, first, last, bar)
-				}
-			}
-		})
-	}
-}
-
-func TestToolbarDragUsesRuntimePointerCapture(t *testing.T) {
+func TestToolbarHoverFollowsPointerBetweenButtons(t *testing.T) {
 	context, mod, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	mod.mirror = &androidMirror{}
 	mod.route("rdp")
-	mod.hide("rdp-overlay", true)
-	mod.status = rdpclient.Snapshot{State: rdpclient.StateConnected, Width: 1024, Height: 700}
-	var reader ecs.MessageReader[scene.InputEvent]
+	mod.applyTheme(true)
+	if err := context.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	root, err := context.Content().HTMLRoot(context.Content().Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip, ok := root.FindByID("rdp-tooltip")
+	if !ok {
+		t.Fatal("toolbar tooltip missing")
+	}
+
 	state, _ := world.GetResource[*input.State]()
-	sync := func() {
+	var events ecs.MessageReader[scene.InputEvent]
+	frame := func(x, y float32) {
 		t.Helper()
-		if err := context.Content().SyncHTML(); err != nil {
-			t.Fatal(err)
-		}
+		state.MoveMouse(float64(x), float64(y))
 		runtime.SyncScopes()
-		for _, system := range []ecs.SystemConfig{scene.SyncGlobalTransformSystem(""), scene.SyncUIGlobalTransformSystem("")} {
+		for _, system := range []ecs.SystemConfig{scene.SyncGlobalTransformSystem(""), scene.SyncUIGlobalTransformSystem(""), scene.DispatchInputEvents2DSystem("")} {
 			if err := system.Run(world); err != nil {
 				t.Fatal(err)
 			}
 		}
-	}
-	dispatch := func() {
-		t.Helper()
-		if err := scene.DispatchInputEvents2DSystem("").Run(world); err != nil {
-			t.Fatal(err)
-		}
-		for event := range reader.All(world) {
+		for event := range events.All(world) {
 			if err := runtime.HandleInput(*event); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if err := runtime.Update(1.0 / 60); err != nil {
+			t.Fatal(err)
+		}
+		for _, system := range []ecs.SystemConfig{ui.UpdateSystem(""), ui.SyncSystem(""), scene.SyncUIGlobalTransformSystem(""), ui.SyncAfterLayoutSystem("")} {
+			if err := system.Run(world); err != nil {
+				t.Fatal(err)
+			}
+		}
 		state.EndFrame()
-		sync()
+		world.AdvanceMessages()
 	}
-	sync()
-	mod.layoutToolbar()
-	sync()
-	handle, _ := mod.node("rdp-drag").Bounds()
-	state.PressMouse(input.MouseLeft, float64(handle.X+12), float64(handle.Y+18))
-	dispatch()
-	if !mod.toolbar.dragging || mod.pressed[0] {
-		t.Fatal("drag handle press reached remote desktop or failed to capture")
+	frame(500, 100)
+	buttons := []string{"rdp-toolbar-toggle", "screens-toggle", "rdp-info-toggle"}
+	for _, step := range []struct{ button, hint string }{
+		{"screens-toggle", "切换屏幕"},
+		{"rdp-toolbar-toggle", "收起工具条"},
+		{"rdp-info-toggle", "连接信息"},
+		{},
+	} {
+		x, y := float32(500), float32(100)
+		if step.button != "" {
+			bounds, ok := mod.node(step.button).Bounds()
+			if !ok {
+				t.Fatalf("button %s has no bounds", step.button)
+			}
+			x, y = bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2
+		}
+		frame(x, y)
+		for _, id := range buttons {
+			entity, ok := context.Content().HTMLControl(context.Content().Root(), id)
+			if !ok {
+				t.Fatalf("button %s has no control", id)
+			}
+			sprite := world.GetRef[scene.Sprite2D](entity)
+			if sprite == nil || (sprite.Shape.Fill.A > 0) != (id == step.button) {
+				t.Errorf("pointer over %q: button %s has background sprite %+v", step.button, id, sprite)
+			}
+		}
+		if visible(mod.node("rdp-tooltip")) != (step.hint != "") {
+			t.Errorf("pointer over %q: unexpected tooltip visibility", step.button)
+		}
+		if step.hint != "" {
+			markup, _ := tip.Serialize()
+			if !strings.Contains(markup, mod.tr(step.hint)) {
+				t.Errorf("pointer over %q: incorrect tooltip %s", step.button, markup)
+			}
+		}
 	}
-	state.MoveMouse(1023, 699)
-	dispatch()
-	bar, _ := mod.node("rdp-toolbar").Bounds()
-	if bar.X+bar.Width != 1024 || bar.Y+bar.Height != 700 {
-		t.Fatalf("drag did not clamp to content edge: %+v", bar)
-	}
-	state.ReleaseMouse(input.MouseLeft, 1023, 699)
-	dispatch()
-	if mod.toolbar.dragging || mod.pressed[0] {
-		t.Fatal("drag release did not end local capture cleanly")
-	}
-	mod.click(context, "rdp-keys-toggle")
-	mod.click(context, "rdp-info-toggle")
-	sync()
-	mod.layoutToolbar()
-	sync()
-	bar, _ = mod.node("rdp-toolbar").Bounds()
-	if bar.Y+bar.Height > 700 {
-		t.Fatalf("expanding at the bottom stranded toolbar: %+v", bar)
-	}
-	// Simulate a window shrink through the same viewport resource as the host.
-	world.InsertResource(scene.ViewportSize{Width: 420, Height: 400})
-	sync()
-	mod.layoutToolbar()
-	sync()
-	bar, _ = mod.node("rdp-toolbar").Bounds()
-	if bar.X+bar.Width > 420 || bar.Y+bar.Height > 400 {
-		t.Fatalf("toolbar stranded after window resize: %+v", bar)
+}
+
+func TestToolbarSharesTitlebarAndLeavesFrameClear(t *testing.T) {
+	for _, width := range []int{420, 1024} {
+		c, m := mountFixtureSize(t, width, 700)
+		m.route("rdp")
+		m.toolbar.info = true
+		m.renderToolbar()
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+		bar, _ := m.node("rdp-toolbar").Bounds()
+		stage, _ := m.node("rdp-stage").Bounds()
+		keys, _ := m.node("rdp-keys-toggle").Bounds()
+		if bar.Width <= 0 || bar.X+bar.Width > float32(width) || keys.Width <= 0 || keys.X+keys.Width != bar.X+bar.Width || bar.Y+bar.Height > stage.Y {
+			t.Fatalf("width %d bar=%+v stage=%+v keys=%+v", width, bar, stage, keys)
+		}
+		if !visible(m.node("rdp-info")) {
+			t.Fatal("connection info should open below the titlebar")
+		}
 	}
 }
 
@@ -205,9 +142,38 @@ func TestToolbarBlocksRemoteButtonsAndReleasesExistingDrags(t *testing.T) {
 	}
 }
 
+func TestAndroidToolbarAppScreenControls(t *testing.T) {
+	c, m := mountFixture(t)
+	m.mirror = &androidMirror{display: 47, picker: true}
+	m.status.State = rdpclient.StateConnected
+	m.route("rdp")
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	refresh, _ := m.node("screens-refresh").Bounds()
+	if refresh.Width != 28 || refresh.Height != 28 {
+		t.Fatalf("display refresh button bounds = %+v", refresh)
+	}
+	toggle, _ := m.node("rdp-toolbar-toggle").Bounds()
+	exit, _ := m.node("android-exit-app").Bounds()
+	screens, _ := m.node("screens-toggle").Bounds()
+	if exit.Width != 28 || exit.Y != screens.Y || exit.X < toggle.X+toggle.Width || exit.X+exit.Width > screens.X {
+		t.Fatalf("expected close app between toolbar toggle and displays: toggle=%+v exit=%+v screens=%+v", toggle, exit, screens)
+	}
+	m.mirror.display = 0
+	m.renderToolbar()
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if visible(m.node("android-exit-app")) {
+		t.Fatal("close app is visible on the built-in display")
+	}
+}
+
 func TestToolbarIconsSurviveLocalizationAndFullscreen(t *testing.T) {
 	context, mod := mountFixture(t)
 	mod.host = &module.Host{ToggleFullscreen: func() {}}
+	mod.route("rdp")
 	for _, language := range []string{"en", "ja", "zh-TW", "zh-CN"} {
 		mod.setLanguage(language)
 		mod.toggleFullscreen()
@@ -218,8 +184,20 @@ func TestToolbarIconsSurviveLocalizationAndFullscreen(t *testing.T) {
 		if got, _ := attribute(context, "rdp-fullscreen", "aria-label"); got != mod.tr(label) {
 			t.Fatalf("fullscreen label = %q, want %q", got, mod.tr(label))
 		}
-		if got, _ := attribute(context, "rdp-fullscreen-icon", "src"); got != "icons/toolbar-"+icon+".svg" {
-			t.Fatalf("fullscreen icon = %q", got)
+		for _, dark := range []bool{false, true} {
+			mod.applyTheme(dark)
+			if err := context.Content().SyncHTML(); err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range []string{"", "-dark"} {
+				id := "rdp-fullscreen-icon" + suffix
+				if visible(mod.node(id)) != (dark == (suffix == "-dark")) {
+					t.Fatalf("wrong icon visibility for %s in dark=%t", id, dark)
+				}
+				if got, _ := attribute(context, id, "src"); got != "icons/toolbar-"+icon+suffix+".svg" {
+					t.Fatalf("fullscreen icon = %q", got)
+				}
+			}
 		}
 		root, err := context.Content().HTMLRoot(context.Content().Root())
 		if err != nil {
@@ -228,7 +206,11 @@ func TestToolbarIconsSurviveLocalizationAndFullscreen(t *testing.T) {
 		for _, item := range toolbarLabels {
 			node, _ := root.FindByID(item.id)
 			markup, _ := node.Serialize()
-			if !strings.Contains(markup, "<img") {
+			if item.id == "rdp-drag" {
+				if strings.Count(markup, "<span>") != 3 {
+					t.Fatalf("%s: toolbar drag handle erased by text binding", language)
+				}
+			} else if !strings.Contains(markup, "<img") {
 				t.Fatalf("%s: %s icon erased by text binding", language, item.id)
 			}
 		}

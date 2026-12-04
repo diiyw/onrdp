@@ -29,7 +29,7 @@ func start() error {
 	return runProject(*plan, source)
 }
 
-// Each window gets its own world, input handlers, module state and GPU resources.
+// Mount the UI and its input handlers on the application window.
 func newProjectWindow(plan project.ProjectPlan, source fs.FS, window *platform.DesktopWindow) (*onix.App, error) {
 	app := onix.NewApp()
 	app.SetRenderMode(onix.RenderOnDemand)
@@ -39,6 +39,11 @@ func newProjectWindow(plan project.ProjectPlan, source fs.FS, window *platform.D
 	}
 	if err = OnixInstallSystems(app); err != nil {
 		return nil, err
+	}
+	if window != nil {
+		if err = app.AddSystem(onix.StagePostUpdate, platform.SyncTextInputCaretSystem()); err != nil {
+			return nil, err
+		}
 	}
 	if err = openNativeWindow(app, plan.Spec, source); err != nil {
 		app.Destroy()

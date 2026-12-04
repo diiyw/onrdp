@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"image"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -75,6 +77,28 @@ func (s *Session) Frame(previous []byte) (pixels []byte, width, height int, deco
 	pixels, s.front = s.front, previous
 	s.pending = false
 	return pixels, s.width, s.height, s.decoder
+}
+
+func (s *Session) FrameSize() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.width, s.height
+}
+
+// Screenshot copies the newest frame. displayed is the last frame borrowed by
+// the caller of Frame, used when there is no newer frame waiting.
+func (s *Session) Screenshot(displayed []byte) *image.NRGBA {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done || s.width <= 0 || s.height <= 0 {
+		return nil
+	}
+	if s.pending {
+		displayed = s.front
+	}
+	return &image.NRGBA{
+		Pix: slices.Clone(displayed), Stride: s.width * 4, Rect: image.Rect(0, 0, s.width, s.height),
+	}
 }
 
 func (s *Session) readVideo(r net.Conn, core *library, handle uintptr) error {

@@ -1,0 +1,229 @@
+package app
+
+import (
+	"fmt"
+	"image"
+	"strings"
+
+	"github.com/charmbracelet/x/vt"
+	"github.com/onix-engine/onix/input"
+	"github.com/onix-engine/onix/scene"
+	"onrdp/internal/rdpclient"
+)
+
+func (m *Mod) sshSelectionPoint(x, y float32, clamp bool) (image.Point, bool) {
+	bounds, ok := m.node("rdp-frame").Bounds()
+	if !ok {
+		return image.Point{}, false
+	}
+	scale, offsetX, offsetY, ok := fitSessionFrame(bounds, m.frame.width, m.frame.height)
+	if !ok {
+		return image.Point{}, false
+	}
+	s := m.ssh
+	x = ((x-bounds.X-offsetX)/scale - sshPadding) / sshCellWidth
+	y = ((y-bounds.Y-offsetY)/scale - sshPadding) / sshCellHeight
+	if !clamp && (x < 0 || y < 0 || x >= float32(s.Width()) || y >= float32(s.Height())) {
+		return image.Point{}, false
+	}
+	history := s.historyRows()
+	row := history - s.offset + min(max(int(y), 0), s.Height()-1)
+	if x <= 0 || x >= float32(s.Width()) {
+		return image.Pt(min(max(int(x), 0), s.Width()), row), true
+	}
+	// Snap to the nearest edge of a glyph, including both cells of wide text.
+	start := s.glyphStart(int(x), row, history)
+	end := start + 1
+	if cell := s.screenCell(start, row, history); cell != nil {
+		end = min(s.Width(), start+max(1, cell.Width))
+	}
+	if x >= float32(start+end)/2 {
+		start = end
+	}
+	return image.Pt(start, row), true
+}
+
+func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
+	if m.confirm != "" || m.status.State != rdpclient.StateConnected {
+		return
+	}
+	s := m.ssh
+	selection := &s.selection
+	if selection.dragging {
+		switch event.Kind {
+		case scene.InputEventMove, scene.InputEventRelease:
+			if event.Kind == scene.InputEventRelease && event.Button != input.MouseLeft {
+				return
+			}
+			if point, ok := m.sshSelectionPoint(event.X, event.Y, true); ok && point != selection.end {
+				selection.end = point
+				s.repaint = true
+			}
+			selection.dragging = event.Kind == scene.InputEventMove
+			return
+		case scene.InputEventCancel:
+			selection.dragging = false
+			return
+		}
+	}
+	if m.sshCopyMenu {
+		bounds, _ := m.node("ssh-copy-menu").Bounds()
+		if containsPoint(bounds, event.X, event.Y) && event.Button != input.MouseRight {
+			return
+		}
+		if event.Kind == scene.InputEventPress || event.Kind == scene.InputEventWheel {
+			m.closeSSHCopyMenu()
+		}
+	}
+	if blocked {
+		return
+	}
+	switch event.Kind {
+	case scene.InputEventWheel:
+		s.scroll(int(event.WheelY) * 3)
+		if selection.dragging {
+			if point, ok := m.sshSelectionPoint(event.X, event.Y, true); ok {
+				selection.end = point
+			}
+		}
+	case scene.InputEventPress:
+		switch event.Button {
+		case input.MouseLeft:
+			s.clearSelection()
+			m.focusInput = true
+			if point, ok := m.sshSelectionPoint(event.X, event.Y, false); ok {
+				*selection = sshSelection{anchor: point, end: point, dragging: true}
+			}
+		case input.MouseRight:
+			if selection.anchor != selection.end && !selection.dragging && m.host != nil && m.host.SetClipboardText != nil {
+				m.openSSHCopyMenu(event.X, event.Y)
+			}
+		}
+	}
+}
+
+func (m *Mod) openSSHCopyMenu(x, y float32) {
+	shell, ok := m.node("shell").Bounds()
+	stage, visible := m.node("rdp-stage").Bounds()
+	if !ok || !visible || !containsPoint(stage, x, y) {
+		return
+	}
+	const width, height = 144, 38
+	left := max(0, min(x-shell.X, shell.Width-width))
+	top := max(0, min(y-shell.Y, shell.Height-height))
+	m.node("ssh-copy-menu").SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx", left, top))
+	m.hide("ssh-copy-menu", false)
+	m.sshCopyMenu = true
+}
+
+func (m *Mod) closeSSHCopyMenu() {
+	if m.sshCopyMenu {
+		m.sshCopyMenu = false
+		m.hide("ssh-copy-menu", true)
+	}
+}
+
+func (m *Mod) copySSHSelection() {
+	m.closeSSHCopyMenu()
+	if m.ssh == nil || m.status.State != rdpclient.StateConnected || m.host == nil || m.host.SetClipboardText == nil {
+		return
+	}
+	if text := m.ssh.selectedText(); text != "" {
+		m.host.SetClipboardText(text, nil)
+	}
+}
+
+func (m *Mod) sshCaretRect() (input.TextInputRect, bool) {
+	if m.page != "rdp" || m.ssh == nil || m.status.State != rdpclient.StateConnected || m.confirm != "" || m.picker != nil {
+		return input.TextInputRect{}, false
+	}
+	bounds, ok := m.node("rdp-frame").Bounds()
+	if !ok {
+		return input.TextInputRect{}, false
+	}
+	scale, offsetX, offsetY, ok := fitSessionFrame(bounds, m.frame.width, m.frame.height)
+	if !ok {
+		return input.TextInputRect{}, false
+	}
+	cursor := m.ssh.CursorPosition()
+	return input.TextInputRect{
+		X:      bounds.X + offsetX + float32(sshPadding+cursor.X*sshCellWidth)*scale,
+		Y:      bounds.Y + offsetY + float32(sshPadding+cursor.Y*sshCellHeight)*scale,
+		Width:  1,
+		Height: sshCellHeight * scale,
+	}, true
+}
+
+var sshKeys = map[input.KeyCode]rune{
+	input.KeyEscape: vt.KeyEscape, input.KeyTab: vt.KeyTab, input.KeyKPEnter: vt.KeyEnter,
+	input.KeyUp: vt.KeyUp, input.KeyDown: vt.KeyDown, input.KeyRight: vt.KeyRight, input.KeyLeft: vt.KeyLeft,
+	input.KeyPageUp: vt.KeyPgUp, input.KeyPageDown: vt.KeyPgDown, input.KeyHome: vt.KeyHome, input.KeyEnd: vt.KeyEnd,
+	input.KeyInsert: vt.KeyInsert, input.KeyDelete: vt.KeyDelete,
+}
+
+func (m *Mod) sshKeys(state *input.State) bool {
+	if m.ssh == nil || m.confirm != "" || m.picker != nil || m.status.State != rdpclient.StateConnected {
+		return true
+	}
+	s := m.ssh
+	for _, key := range rdpclient.Keycodes() {
+		if !state.KeyPressed(key) || state.KeyPressedDuringComposition(key) {
+			continue
+		}
+		mods := state.KeyModifiers(key)
+		if key == input.KeyC && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
+			m.copySSHSelection()
+			return true
+		}
+		if key == input.KeyEscape && m.sshCopyMenu {
+			m.closeSSHCopyMenu()
+			return true
+		}
+		if key == input.KeyV && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
+			if m.vault.Settings().Clipboard && m.host != nil && m.host.Context != nil {
+				if text, ok := m.host.Context.ClipboardText(); ok {
+					m.closeSSHCopyMenu()
+					s.clearSelection()
+					s.Paste(strings.ReplaceAll(text, "\x1b", ""))
+				}
+			}
+			return true
+		}
+		event := vt.KeyPressEvent{Code: sshKeys[key]}
+		switch {
+		case key >= input.KeyF1 && key <= input.KeyF12:
+			event.Code = vt.KeyF1 + rune(key-input.KeyF1)
+		case mods&input.ModifierControl != 0 && key >= input.KeySpace && key <= input.KeyRightBracket:
+			event.Mod, event.Code = vt.ModCtrl, rune(key)
+			if key >= input.KeyA && key <= input.KeyZ {
+				event.Code = 'a' + rune(key-input.KeyA)
+			}
+		}
+		if event.Code != 0 {
+			m.closeSSHCopyMenu()
+			s.clearSelection()
+			s.offset, s.repaint = 0, true
+			s.SendKey(event)
+			if event.Mod == vt.ModCtrl {
+				return true
+			}
+		}
+	}
+	for _, edit := range state.TextEdits() {
+		if edit.DuringComposition {
+			continue
+		}
+		m.closeSSHCopyMenu()
+		s.clearSelection()
+		s.offset, s.repaint = 0, true
+		switch edit.Command {
+		case input.TextCommandEnter:
+			s.SendKey(vt.KeyPressEvent{Code: vt.KeyEnter})
+		case input.TextCommandBackspace:
+			s.SendKey(vt.KeyPressEvent{Code: vt.KeyBackspace})
+		default:
+			s.SendText(strings.ReplaceAll(edit.Text, "\n", "\r"))
+		}
+	}
+	return true
+}

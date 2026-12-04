@@ -1,6 +1,7 @@
 package scrcpy
 
 import (
+	"math"
 	"net"
 	"net/netip"
 	"regexp"
@@ -41,8 +42,26 @@ func Endpoint(value string) (string, error) {
 	return net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
 }
 
+// VideoOptions leaves zero values to scrcpy's defaults.
+type VideoOptions struct {
+	BitRateKbps uint32 `json:"bitRateKbps,omitempty"`
+	MaxFPS      uint32 `json:"maxFps,omitempty"`
+}
+
+const bitsPerKilobit = 1000
+
+func (v VideoOptions) Validate() error {
+	// The scrcpy server parses the bitrate in bits per second as a Java int.
+	const maxBitRateKbps = math.MaxInt32 / bitsPerKilobit
+	if v.BitRateKbps > maxBitRateKbps {
+		return i18n.NewError("视频码率不能超过 %d Kbps", maxBitRateKbps)
+	}
+	return nil
+}
+
 type Target struct {
 	Address   string
 	DisplayID int  // Zero selects the default display.
 	Wireless  bool // Connect to Address over TCP before selecting it.
+	Video     VideoOptions
 }

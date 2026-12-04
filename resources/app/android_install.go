@@ -11,7 +11,7 @@ import (
 func (m *Mod) queueAndroidAPK(path string) {
 	if m.mirror != nil && strings.EqualFold(filepath.Ext(path), ".apk") {
 		m.mirror.apkQueue = append(m.mirror.apkQueue, path)
-		m.host.RequestRender()
+		m.target.wake()
 	}
 }
 
@@ -31,7 +31,7 @@ func (m *Mod) syncAndroidAPKs() {
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan string, 1)
 	mirror.apkResult, mirror.cancelAPK = result, cancel
-	language, wake := m.language, m.host.RequestRender
+	language, wake := m.language, m.target.wake
 	m.showToast(m.tr("正在安装 %s…", filepath.Base(paths[0])))
 	mirror.scans.Go(func() {
 		defer cancel()

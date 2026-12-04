@@ -28,16 +28,23 @@ type vncSession struct {
 
 type vncConnection struct {
 	net.Conn
-	reader      *bufio.Reader
-	writeMu     sync.Mutex
-	outgoing    chan []byte
-	clipboard   bool
-	pixelFormat vncPixelFormat
+	reader         *bufio.Reader
+	writeMu        sync.Mutex
+	outgoing       chan []byte
+	updateRequests chan vncUpdateRequest
+	writerDone     chan struct{}
+	clipboard      bool
+	pixelFormat    vncPixelFormat
 
 	// Input state is guarded by the session's inputMu and reset on reconnect.
 	keys     map[Key]uint32
 	capsLock bool
 	buttons  byte
+}
+
+type vncUpdateRequest struct {
+	width, height int
+	incremental   bool
 }
 
 func newVNCSession(owner *Client) *vncSession {
@@ -111,31 +118,29 @@ func (s *vncSession) attempt(cfg Config) (bool, error) {
 		Conn: socket, reader: bufio.NewReaderSize(socket, 32*1024),
 		outgoing: make(chan []byte, 256), keys: make(map[Key]uint32), clipboard: cfg.Clipboard,
 		pixelFormat: vncFormatForQuality(cfg.Quality),
+		writerDone:  make(chan struct{}),
+	}
+	var updateInterval time.Duration
+	if rate := min(cfg.VNCUpdateRate, MaxVNCUpdateRate); rate > 0 {
+		updateInterval = time.Second / time.Duration(rate)
+		conn.updateRequests = make(chan vncUpdateRequest)
 	}
 	if err := socket.SetDeadline(time.Now().Add(vncTimeout)); err != nil {
 		return false, err
 	}
-	width, height, err := conn.initialize(cfg.Password)
+	width, height, err := conn.initialize(cfg.Password, cfg.VNCPreferRaw)
 	if err != nil {
 		return false, err
 	}
 	if err := conn.requestUpdate(width, height, false); err != nil {
 		return false, err
 	}
+	lastRequest := time.Now()
 	if err := socket.SetDeadline(time.Time{}); err != nil {
 		return false, err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for message := range conn.outgoing {
-			if err := conn.writeMessage(message); err != nil {
-				_ = socket.Close()
-				return
-			}
-		}
-	}()
+	go conn.writeLoop(lastRequest, updateInterval)
 	s.inputMu.Lock()
 	s.active = conn
 	s.inputMu.Unlock()
@@ -145,10 +150,41 @@ func (s *vncSession) attempt(cfg Config) (bool, error) {
 		close(conn.outgoing)
 		s.inputMu.Unlock()
 		_ = socket.Close()
-		<-done
+		<-conn.writerDone
 	}()
 	s.resizeFrame(width, height)
 	return true, s.receive(conn)
+}
+
+// Pace framebuffer requests while continuing to send input and clipboard messages.
+func (c *vncConnection) writeLoop(lastRequest time.Time, updateInterval time.Duration) {
+	defer close(c.writerDone)
+	defer c.Close()
+
+	var pending vncUpdateRequest
+	var updateDue <-chan time.Time
+	for {
+		select {
+		case message, ok := <-c.outgoing:
+			if !ok || c.writeMessage(message) != nil {
+				return
+			}
+		case request := <-c.updateRequests:
+			if updateDue == nil {
+				updateDue = time.After(time.Until(lastRequest.Add(updateInterval)))
+			} else {
+				// Preserve a full refresh if the server sends another update after resizing.
+				request.incremental = request.incremental && pending.incremental
+			}
+			pending = request
+		case <-updateDue:
+			updateDue = nil
+			if err := c.requestUpdate(pending.width, pending.height, pending.incremental); err != nil {
+				return
+			}
+			lastRequest = time.Now()
+		}
+	}
 }
 
 func (c *vncConnection) writeMessage(message []byte) error {

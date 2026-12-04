@@ -52,12 +52,10 @@ func desktopHost(app *onix.App, spec project.ProjectSpec) *module.Host {
 		OnCloseRequested: func(f func() bool) {
 			app.OnCloseRequested(func() bool { return desktopCloseRequested(app, f) })
 		},
-		OpenFolder: app.OpenFolder,
-		OpenFile:   app.OpenFile,
-		OpenFiles:  app.OpenFiles,
-		SetClipboardText: func(s string) bool {
-			return app.Context != nil && app.SetClipboardText(s)
-		},
+		OpenFolder:       app.OpenFolder,
+		OpenFile:         app.OpenFile,
+		OpenFiles:        app.OpenFiles,
+		SetClipboardText: app.Context.SetClipboardText,
 		SetMouseCaptured: func(v bool) bool {
 			return app.Context != nil && app.SetMouseCaptured(v)
 		},
