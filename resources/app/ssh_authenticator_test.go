@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"image"
@@ -32,6 +33,150 @@ func TestSSHAuthenticatorFromTransferQR(t *testing.T) {
 
 func TestSSHAuthenticatorFromTransferLink(t *testing.T) {
 	testSSHAuthenticatorTransfer(t, true, 2)
+}
+
+func TestChooseSavedSSHCredentials(t *testing.T) {
+	keyring.MockInit()
+	host := &module.Host{}
+	window := &platform.DesktopWindow{}
+	defer window.Bind(host)()
+	c, m, runtime, world := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
+	event := func(kind htmlui.EventKind, id, value string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: c.Content().Root(), ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.edit(c, "")
+	event(htmlui.EventClick, "protocol-ssh", "")
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ssh-key", "ssh-authenticator"} {
+		field, fieldVisible := m.node("field-" + id).Bounds()
+		button, buttonVisible := m.node(id + "-choose").Bounds()
+		if !fieldVisible || !buttonVisible || field.X+field.Width > button.X || field.Y != button.Y {
+			t.Fatalf("%s should sit next to its picker: input %+v, button %+v", id, field, button)
+		}
+	}
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+	if _, hidden := attribute(c, "ssh-authenticator-empty", "hidden"); hidden {
+		t.Fatal("the OTP picker should show its empty state before any imports")
+	}
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+
+	keyPath := filepath.Join(t.TempDir(), "remembered SSH key")
+	source := store.Host{
+		ID: store.NewID(), Name: "Build server", Protocol: store.SSH,
+		Address: "build.example", Port: 22, User: "tester", SSHKeyPath: keyPath,
+	}
+	token, err := authenticator.Parse(transferLink(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(token.Secret)
+	if err := m.vault.SaveHostWithSSHAuthenticator(source, &token); err != nil {
+		t.Fatal(err)
+	}
+	source, _ = m.findHost(source.ID)
+
+	event(htmlui.EventInput, "field-name", "Alternate host")
+	event(htmlui.EventInput, "field-address", "new.example")
+	event(htmlui.EventInput, "field-ssh-user", "other-user")
+	event(htmlui.EventClick, "ssh-key-choose", "")
+	keyChoice := "ssh-key-path:" + keyPath
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if !visible(m.node(keyChoice)) {
+		t.Fatal("the key picker should show the saved path")
+	}
+	event(htmlui.EventClick, keyChoice, "")
+	if control, ok := c.Content().HTMLControl(c.Content().Root(), "field-ssh-key"); !ok || htmlui.ControlValue(world, control) != keyPath {
+		t.Fatal("choosing a key should fill the path input")
+	}
+	if _, hidden := attribute(c, "ssh-unlock", "hidden"); hidden {
+		t.Fatal("choosing a key should show the passphrase field")
+	}
+
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+	choice := "ssh-authenticator-source:" + source.ID
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if !visible(m.node(choice)) {
+		t.Fatal("the OTP picker should show the host with an existing authenticator")
+	}
+	event(htmlui.EventClick, choice, "")
+	control, ok := c.Content().HTMLControl(c.Content().Root(), "field-ssh-authenticator")
+	if !ok || htmlui.ControlValue(world, control) != "" || m.sshAuthenticatorDraft != nil {
+		t.Fatal("choosing an existing authenticator should stage only a reference")
+	}
+	targetID := m.draft.ID
+	event(htmlui.EventClick, "ssh-authenticator-autofill", "")
+	event(htmlui.EventClick, "edit-save", "")
+	target, ok := m.findHost(targetID)
+	if !ok || target.SSHKeyPath != keyPath || !target.SSHAutoFill || target.SSHAuthenticator == "" || target.SSHAuthenticator == source.SSHAuthenticator {
+		t.Fatal("saving should persist the chosen path and a separate authenticator reference")
+	}
+
+	m.edit(c, "")
+	event(htmlui.EventClick, "protocol-ssh", "")
+	differentSecret, differentDigits := token, token
+	differentSecret.Secret = []byte("different test secret")
+	defer clear(differentSecret.Secret)
+	differentDigits.Digits = 8
+	for _, tc := range []struct {
+		name  string
+		token authenticator.Token
+	}{
+		{"Different secret", differentSecret},
+		{"Different digits", differentDigits},
+	} {
+		h := store.Host{ID: store.NewID(), Name: tc.name, Protocol: store.SSH, Address: "other.example", Port: 22, User: "tester"}
+		if err := m.vault.SaveHostWithSSHAuthenticator(h, &tc.token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	targetChoice := "ssh-authenticator-source:" + target.ID
+	if _, ok := attribute(c, choice, "id"); !ok {
+		t.Fatal("the picker should show the authenticator under the first saved host")
+	}
+	if _, ok := attribute(c, targetChoice, "id"); ok {
+		t.Fatal("the picker should omit the duplicate authenticator")
+	}
+	for _, h := range m.vault.Snapshot().Hosts {
+		if h.ID == source.ID || h.ID == target.ID {
+			continue
+		}
+		if _, ok := attribute(c, "ssh-authenticator-source:"+h.ID, "id"); !ok {
+			t.Fatalf("the OTP picker should show %s as a separate authenticator", h.Name)
+		}
+	}
+
+	if err := m.vault.DeleteHost(source.ID); err != nil {
+		t.Fatal(err)
+	}
+	reused, err := store.LoadSSHAuthenticator(target.SSHAuthenticator)
+	if err != nil || !bytes.Equal(reused.Secret, token.Secret) || reused.Algorithm != token.Algorithm || reused.Digits != token.Digits || reused.Period != token.Period {
+		t.Fatal("the reused authenticator should survive deletion of the source host")
+	}
+	clear(reused.Secret)
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+	event(htmlui.EventClick, "ssh-authenticator-choose", "")
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := attribute(c, choice, "id"); ok {
+		t.Fatal("the picker should omit the deleted host")
+	}
+	if _, ok := attribute(c, targetChoice, "id"); !ok {
+		t.Fatal("the reused authenticator should remain selectable after the first host is deleted")
+	}
 }
 
 func TestSSHCustomOTPPrompts(t *testing.T) {

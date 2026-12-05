@@ -18,9 +18,19 @@ import (
 	"onrdp/internal/platform"
 )
 
-// Onix updates the DirectComposition clip when the native window changes state.
 func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, release func()) {
-	handle := ctx.NativeHandle()
-	w.Activate = func() { C.activateWindow((C.HWND)(unsafe.Pointer(handle))) }
-	return func() {}, func() {}
+	hwnd := (C.HWND)(unsafe.Pointer(ctx.NativeHandle()))
+	w.Activate = func() { C.activateWindow(hwnd) }
+	if w.SetFrameVisible == nil {
+		return func() {}, func() {}
+	}
+
+	maximized := C.IsZoomed(hwnd) != 0
+	w.SetFrameVisible(!maximized)
+	return func() {
+		if next := C.IsZoomed(hwnd) != 0; next != maximized {
+			maximized = next
+			w.SetFrameVisible(!maximized)
+		}
+	}, func() {}
 }

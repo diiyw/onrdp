@@ -204,10 +204,11 @@ func drawSSHGlyph(dst *image.RGBA, area image.Rectangle, face *font.Face, r rune
 	}
 }
 
-func (s *sshTerminal) scroll(lines int) {
-	if s.IsAltScreen() {
-		return
+func (s *sshTerminal) scroll(lines int) bool {
+	offset := min(max(0, s.offset+lines), s.historyRows())
+	if offset == s.offset {
+		return false
 	}
-	s.offset = min(max(0, s.offset+lines), s.ScrollbackLen())
-	s.repaint = true
+	s.offset, s.repaint = offset, true
+	return true
 }

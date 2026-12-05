@@ -20,7 +20,7 @@ type hostPicker struct {
 func (m *Mod) openHostPicker() {
 	m.releaseDesktopInput()
 	groups := make(map[string][]pickerHost)
-	hosts := m.vault.Snapshot().Hosts
+	hosts := m.libraryBook().Hosts
 	for _, host := range hosts {
 		groups[host.Group] = append(groups[host.Group], pickerHost{host.ID, host.Name})
 	}

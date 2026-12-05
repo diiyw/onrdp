@@ -33,7 +33,7 @@ func TestMCPControlsSavedVNCSession(t *testing.T) {
 	}
 	defer vnc.Close()
 	ready, inputReceived := make(chan struct{}), make(chan error, 1)
-	go func() { inputReceived <- runMCPVNCFixture(vnc, ready) }()
+	go func() { inputReceived <- runVNCFixture(vnc, ready, nil) }()
 	host := store.Host{ID: "vnc", Name: "Test VNC", Protocol: store.VNC, Address: "127.0.0.1", Port: vnc.Addr().(*net.TCPAddr).Port}
 	if err := mod.vault.SaveHost(host); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func (a mcpAuthTransport) RoundTrip(request *http.Request) (*http.Response, erro
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func runMCPVNCFixture(listener net.Listener, ready chan<- struct{}) error {
+func runVNCFixture(listener net.Listener, ready chan<- struct{}, afterInput func(net.Conn) error) error {
 	socket, err := listener.Accept()
 	if err != nil {
 		return err
@@ -248,6 +248,9 @@ func runMCPVNCFixture(listener net.Listener, ready chan<- struct{}) error {
 		if i == 6 {
 			close(ready)
 		}
+	}
+	if afterInput != nil {
+		return afterInput(socket)
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ func (a *mcpApp) Connect(ctx context.Context, id string) (mcpserver.Connection, 
 			return mcpserver.Connection{}, errors.New("saved host not found")
 		}
 		tab := m.tabFor(id)
-		if tab == nil || tab.mcpStatus().State == rdpclient.StateClosed {
+		if tab == nil || tab.sessionStatus().State == rdpclient.StateClosed {
 			if tab != nil && tab.detached != nil {
 				tab.reconnectRequested = true
 				tab.target.wake()
@@ -106,7 +106,7 @@ func (a *mcpApp) Connect(ctx context.Context, id string) (mcpserver.Connection, 
 			}
 		}
 		state := "disconnected"
-		switch tab.mcpStatus().State {
+		switch tab.sessionStatus().State {
 		case rdpclient.StateConnecting:
 			state = "connecting"
 		case rdpclient.StateConnected:
@@ -114,27 +114,6 @@ func (a *mcpApp) Connect(ctx context.Context, id string) (mcpserver.Connection, 
 		}
 		return mcpserver.Connection{HostID: id, State: state}, nil
 	})
-}
-
-func (tab *connectionTab) mcpStatus() rdpclient.Snapshot {
-	if tab.client != nil {
-		return tab.client.Status()
-	}
-	if tab.mirror != nil && tab.mirror.run != nil {
-		run := tab.mirror.run
-		if run.cancelledForSwitch || run == tab.mirror.exitRun {
-			return rdpclient.Snapshot{State: rdpclient.StateConnecting}
-		}
-		if done, err := run.native.State(); done {
-			return rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
-		}
-		width, height := run.native.FrameSize()
-		if width > 0 && height > 0 {
-			return rdpclient.Snapshot{State: rdpclient.StateConnected, Width: width, Height: height}
-		}
-		return rdpclient.Snapshot{State: rdpclient.StateConnecting}
-	}
-	return tab.status
 }
 
 func (tab *connectionTab) mcpMirror() *mirrorRun {
@@ -154,7 +133,7 @@ func (a *mcpApp) connectedTab(id string) (*connectionTab, rdpclient.Snapshot, er
 	if tab == nil {
 		return nil, rdpclient.Snapshot{}, errors.New("open a session with connect_host first")
 	}
-	status := tab.mcpStatus()
+	status := tab.sessionStatus()
 	if status.State != rdpclient.StateConnected {
 		if status.Error != nil {
 			return nil, status, fmt.Errorf("host is not connected: %s", i18n.ErrorText("en", status.Error))

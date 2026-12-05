@@ -156,14 +156,19 @@ var (
 	ErrVaultCorrupt    = errors.New("凭据库校验失败，未覆盖原文件")
 )
 
+const MaxSSHScrollbackLines = 5000
+
 // Settings are app-wide preferences, kept in the same vault as the hosts.
 type Settings struct {
-	DarkTheme     bool        `json:"darkTheme,omitempty"`
-	Language      string      `json:"language,omitempty"`
-	Reconnect     bool        `json:"reconnect"`
-	Clipboard     bool        `json:"clipboard"`
-	SSHOTPPrompts string      `json:"sshOTPPrompts,omitempty"`
-	MCP           MCPSettings `json:"mcp,omitzero"`
+	DarkTheme          bool          `json:"darkTheme,omitempty"`
+	Language           string        `json:"language,omitempty"`
+	Reconnect          bool          `json:"reconnect"`
+	Clipboard          bool          `json:"clipboard"`
+	SSHOTPPrompts      string        `json:"sshOTPPrompts,omitempty"`
+	SSHScrollbackLines int           `json:"sshScrollbackLines"`
+	MCP                MCPSettings   `json:"mcp,omitzero"`
+	Relay              RelaySettings `json:"relay,omitzero"`
+	RelayPeer          RelayPeer     `json:"relayPeer,omitzero"`
 	// FitToWindow is retained for compatibility; the full frame always fits.
 	FitToWindow bool `json:"fitToWindow"`
 }
@@ -179,6 +184,7 @@ type MCPSettings struct {
 // Data is the decrypted vault payload.
 type Data struct {
 	Hosts                    []Host   `json:"hosts"`
+	Groups                   []string `json:"groups,omitempty"`
 	Settings                 Settings `json:"settings"`
 	RetiredSSHAuthenticators []string `json:"retiredSSHAuthenticators,omitempty"`
 }
@@ -227,19 +233,27 @@ func Open(dir string, key []byte) (*Vault, error) {
 	if err = json.Unmarshal(plain, &v.data); err != nil {
 		return nil, err
 	}
+	v.data.Settings.SSHScrollbackLines = boundedSSHScrollback(v.data.Settings.SSHScrollbackLines)
 	v.removeRetiredSSHAuthenticators()
 	return v, nil
 }
 
 func defaultData() Data {
-	return Data{Settings: Settings{Reconnect: true, Clipboard: true, FitToWindow: true}}
+	return Data{Settings: Settings{Reconnect: true, Clipboard: true, FitToWindow: true, SSHScrollbackLines: MaxSSHScrollbackLines}}
+}
+
+func boundedSSHScrollback(lines int) int {
+	if lines == 0 {
+		return MaxSSHScrollbackLines
+	}
+	return min(max(lines, 1), MaxSSHScrollbackLines)
 }
 
 // Snapshot returns a copy so callers can render without holding the lock.
 func (v *Vault) Snapshot() Data {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return Data{Hosts: slices.Clone(v.data.Hosts), Settings: v.data.Settings}
+	return Data{Hosts: slices.Clone(v.data.Hosts), Groups: slices.Clone(v.data.Groups), Settings: v.data.Settings}
 }
 
 // Settings returns the current preferences.
@@ -253,6 +267,7 @@ func (v *Vault) Settings() Settings {
 func (v *Vault) SaveSettings(settings Settings) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	settings.SSHScrollbackLines = boundedSSHScrollback(settings.SSHScrollbackLines)
 	previous := v.data.Settings
 	v.data.Settings = settings
 	if err := v.writeLocked(); err != nil {

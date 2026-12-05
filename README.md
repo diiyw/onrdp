@@ -34,7 +34,7 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 
 ## Add your first host
 
-1. In OnRDP, go to **All hosts**, click **Add host**, and select **RDP**, **SSH**, **VNC**, **RustDesk**, or **Android**.
+1. In OnRDP, click **+** next to the sidebar search field, choose **Add host**, then select **RDP**, **SSH**, **VNC**, **RustDesk**, or **Android**.
 2. Give the host a name and enter the connection details below. You can also assign it to a group.
 3. Click **Save**, then double-click the newly added host in the list to connect.
 
@@ -54,7 +54,9 @@ RDP uses TLS and Network Level Authentication (NLA). OnRDP currently skips serve
 
 For hosts that use TOTP, export just the SSH account from Google Authenticator and import its QR image (PNG or JPEG) when adding or editing the host. You can also paste an `otpauth-migration://offline?data=…` export link or an `otpauth://totp/…` setup link. OnRDP stores the secret in the system credential store. If you enable **Automatically submit verification codes** for the host, OnRDP sends the code directly when the server asks only for a verification code. With **Autofill verification codes**, OnRDP fills the code when the login dialog appears. You can also enter codes by hand.
 
-The terminal opens in a tab. Use the mouse wheel to scroll through output. With clipboard sharing enabled, paste with `Ctrl+Shift+V` or `⌘V` on macOS.
+The terminal opens in a tab. Use the mouse wheel, trackpad, or `Shift+Page Up` and `Shift+Page Down` to scroll through output. Each session keeps 5000 lines of history by default. Change the limit under **Settings → Connection → SSH scrollback lines**.
+
+With clipboard sharing enabled, use `Ctrl+Shift+V`, `⌘V` on macOS, or **Paste** in the terminal context menu. Terminal applications that enable Kitty paste events can receive either plain text or a PNG image. [Kitty paste events](https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events)
 
 ### Connect with VNC
 
@@ -89,12 +91,21 @@ RustDesk supports single-display streaming and keyboard and mouse control. RustD
 ## Manage hosts and connection tabs
 
 - Search the sidebar by host name, address, or group. Click a host to see its details on the right. Select **Edit** to change or delete it. Use the arrow at the edge of the sidebar to collapse or expand it.
+- Choose **Add group** from the sidebar **+** menu, or click the pencil on a group row to rename it. Enter the name in the row and press `Enter` to save or `Esc` to cancel. Drag a host onto a group to move it there, or onto **Ungrouped** to remove its group assignment.
 - Click **+** in the title bar to connect to a saved host. Hover over or click a group to open its submenu. Connection tabs use the full area below the title bar. Click **Home** to the left of **+** to return to the current host list.
 - Double-click a host to open its connection tab. Each tab shows its host’s initial on a colored badge. Click the tab to switch, or hover over it and click × on the right to disconnect. Other tabs stay connected. Closing the main window ends all connections.
 - Select **Full screen** on a session toolbar to move that tab into its own window. The main window stays available for the host list and other tabs. Use the handle to move the floating toolbar, or select **Windowed** to return the live session to the tab strip. On macOS, move the pointer to the top of the screen to reveal the system window controls. Pressing `Esc` quits OnRDP and ends all connections.
 - A focused **RDP** or **RustDesk** session sends keyboard and mouse events to the remote desktop while the pointer is over the image. Typing uses the remote desktop’s layout and input method. Move the pointer onto the toolbar at the right of the tab strip, into the margins, or outside the window to resume local control. Use the toolbar to send remote shortcuts. On macOS, shortcuts reserved by the system, such as `Command+Tab`, stay local. On Wayland, shortcut capture depends on the compositor allowing XWayland keyboard grabs.
 - **Android** mirroring follows the active display by default. Use **Switch display** in the toolbar to keep mirroring a specific display. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. Audio plays on the Android device.
 - In **Settings**, change the theme or language and manage automatic reconnection and clipboard sync. OnRDP stores hosts and credentials in the local encrypted vault.
+
+## OnRDP relay service
+
+1. On the relay machine, open **Settings → Relay service**, choose a listen address and port, then select **Start relay service**. The default is TCP port `8766` on all IPv4 interfaces. Select **Connection key** and copy the key.
+2. On the other device, select **Relay** in the OnRDP sidebar. Enter the relay machine's reachable IP address or hostname and port, paste the key, and select **Connect**.
+3. The sidebar shows the relay's saved hosts and groups. Double-click a host to open it in a tab on the current device. Use **Home** in the title bar to return to your local hosts.
+
+The connection key grants access to the relay's full shared host list. OnRDP encrypts session data and uses the saved login credentials on the relay machine. Relayed Android sessions open the device's main display. Stopping the relay closes its sessions.
 
 ## MCP
 

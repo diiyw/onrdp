@@ -9,6 +9,7 @@ import (
 	"github.com/onix-engine/onix/scene"
 	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/store"
 )
 
 type tabToolbar struct{ collapsed, keys, info bool }
@@ -68,9 +69,9 @@ func setThemedIcon(root module.HTMLNode, id, name string) {
 
 func (m *Mod) renderToolbar() {
 	showExitApp := m.mirror != nil && m.mirror.display != 0 && m.status.State == rdpclient.StateConnected
-	label, icon := "收起工具条", "chevron"
+	label, icon := "收起工具条", "back"
 	if m.toolbar.collapsed {
-		label, icon = "展开工具条", "back"
+		label, icon = "展开工具条", "chevron"
 	}
 	// Explicit width keeps the native flex layout from shrinking nested icon buttons to zero.
 	count := 1
@@ -104,13 +105,14 @@ func (m *Mod) renderToolbar() {
 	m.hide("screens-toggle", m.mirror == nil)
 	m.hide("screens-panel", !showScreens)
 	m.node("screens-toggle").SetAttribute("aria-expanded", strconv.FormatBool(showScreens))
+	android := m.mirror != nil || (m.relayHost != nil && m.relayHost.host.Protocol == store.Android)
 	showKeys := !m.toolbar.collapsed && m.toolbar.keys && m.ssh == nil
 	m.hide("rdp-keys-toggle", m.ssh != nil || (m.client == nil && m.mirror == nil))
 	m.hide("android-exit-app", !showExitApp)
 	m.hide("tool-panels", m.page != "rdp" || (!showScreens && !showKeys && (m.toolbar.collapsed || !m.toolbar.info)))
-	m.hide("l10n-43", !showKeys || m.mirror != nil)
-	m.hide("android-keys", !showKeys || m.mirror == nil)
-	if m.mirror != nil {
+	m.hide("l10n-43", !showKeys || android)
+	m.hide("android-keys", !showKeys || !android)
+	if android {
 		m.toolbarLabel("rdp-keys-toggle", "安卓按键")
 		m.node("rdp-keys-toggle").SetAttribute("aria-controls", "android-keys")
 	} else {

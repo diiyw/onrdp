@@ -2,11 +2,13 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/onix-engine/onix/module"
 	"github.com/rivo/uniseg"
 
 	"onrdp/internal/store"
@@ -16,19 +18,24 @@ func (m *Mod) renderLists() {
 	if m.vault == nil {
 		return
 	}
-	hosts := m.vault.Snapshot().Hosts
+	book := m.libraryBook()
+	hosts := book.Hosts
 	m.listDirty = false
-	m.renderSources(hosts)
 	slices.SortStableFunc(hosts, func(a, b store.Host) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
-	list := m.node("host-list")
-	list.Clear()
 	query := strings.ToLower(m.query)
+	groups := make(map[string][]store.Host)
+	for _, name := range book.Groups {
+		if strings.Contains(strings.ToLower(name), query) {
+			groups[name] = nil
+		}
+	}
 	var first, selected store.Host
 	count := 0
 	for _, h := range hosts {
-		if (m.groupFilter != "" && h.Group != m.groupFilter) || !strings.Contains(strings.ToLower(h.Name+" "+h.Address+" "+h.Group), query) {
+		if !strings.Contains(strings.ToLower(h.Name+" "+h.Address+" "+h.Group), query) {
 			continue
 		}
+		groups[h.Group] = append(groups[h.Group], h)
 		count++
 		if first.ID == "" {
 			first = h
@@ -36,30 +43,24 @@ func (m *Mod) renderLists() {
 		if h.ID == m.libraryHost {
 			selected = h
 		}
-		row := m.node("host-template").Clone()
-		row.SetAttribute("id", "host-"+h.ID)
-		setNode(row, "host-name", h.Name)
-		if h.Protocol == store.Android {
-			setThemedIcon(row, "host-device", "device-mobile")
-		}
-		button, _ := row.FindByID("host-connect")
-		button.SetAttribute("id", "connect:"+h.ID)
-		button.SetAttribute("title", h.Name)
-		list.Append(row)
 	}
 	if selected.ID == "" {
 		selected = first
 	}
 	m.libraryHost = selected.ID
+	m.renderHostTree(groups, selected)
 
-	if row, ok := list.FindByID("connect:" + selected.ID); ok {
-		row.SetAttribute("class", "nav-item selected")
-		row.SetAttribute("aria-current", "true")
-	}
 	m.text("host-count", m.tr("%d 台主机", count))
 	m.hide("host-details", count == 0)
 	m.hide("hosts-empty", count > 0)
-	m.hide("empty-add", len(hosts) > 0)
+	relayed := m.relayBrowser.visible
+	m.hide("sidebar-add", relayed)
+	m.hide("detail-edit", relayed)
+	m.hide("empty-add", relayed || len(hosts) > 0)
+	m.hide("host-relay-source", !relayed || m.relayBrowser.connection == nil)
+	if relayed && m.relayBrowser.connection != nil {
+		m.text("host-relay-source", m.tr("经由 %s", m.relayBrowser.connection.peer.Address))
+	}
 	if count > 0 {
 		protocol := strings.ToUpper(selected.Protocol)
 		address := selected.Endpoint()
@@ -86,12 +87,195 @@ func (m *Mod) renderLists() {
 		m.hide("detail-display-row", protocol != "RDP")
 	} else if len(hosts) > 0 {
 		m.text("empty-title", m.tr("没有找到主机"))
-		m.text("empty-description", m.tr("试试其他关键词，或切换到全部主机。"))
+		m.text("empty-description", m.tr("试试其他关键词，或清空搜索框。"))
+	} else if relayed {
+		m.text("empty-title", m.tr("中转服务没有主机"))
+		m.text("empty-description", "")
 	} else {
 		m.text("empty-title", m.tr("尚未添加主机"))
 		m.text("empty-description", m.tr("添加一台主机，即可从列表打开连接。"))
 	}
-	m.renderTabs(hosts)
+	if relayed {
+		m.renderTabs(m.vault.Snapshot().Hosts)
+	} else {
+		m.renderTabs(hosts)
+	}
+}
+
+func (m *Mod) toggleHostGroupPicker(c *module.Context) {
+	if m.page != "edit" {
+		return
+	}
+	if m.hostGroupPickerOpen {
+		m.setHostGroupPicker(false)
+		return
+	}
+	book := m.vault.Snapshot()
+	groups := make(map[string]struct{}, len(book.Groups))
+	for _, name := range book.Groups {
+		groups[name] = struct{}{}
+	}
+	for _, host := range book.Hosts {
+		groups[host.Group] = struct{}{}
+	}
+	delete(groups, "")
+	if len(groups) == 0 {
+		return
+	}
+
+	list := m.node("host-group-choices")
+	list.Clear()
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		m.appendFormPickerChoice(list, "host-group-option:"+name, name)
+	}
+	m.setHostGroupPicker(true)
+	if err := c.Content().SyncHTML(); err != nil {
+		m.toast(err)
+	}
+}
+
+func (m *Mod) setHostGroupPicker(open bool) {
+	if m.hostGroupPickerOpen == open {
+		return
+	}
+	m.hostGroupPickerOpen = open
+	m.node("host-group-choose").SetAttribute("aria-expanded", strconv.FormatBool(open))
+	m.hide("host-group-picker", !open)
+	m.dirty = true
+}
+
+func (m *Mod) chooseHostGroup(c *module.Context, group string) {
+	if !m.hostGroupPickerOpen {
+		return
+	}
+	m.fields["group"] = group
+	m.value(c, "field-group", group)
+	m.setHostGroupPicker(false)
+	if err := c.Content().SyncHTML(); err != nil {
+		m.toast(err)
+	}
+	if field, ok := c.Content().HTMLControl(c.Content().Root(), "field-group"); ok {
+		c.Content().Focus(field)
+	}
+}
+
+func (m *Mod) appendFormPickerChoice(list module.HTMLNode, id, label string) {
+	button := m.node("form-picker-option-template").Clone()
+	button.SetAttribute("id", id)
+	button.SetText(label)
+	list.Append(button)
+}
+
+func (m *Mod) renderHostTree(groups map[string][]store.Host, selected store.Host) {
+	m.cancelHostDrag()
+	list := m.node("host-list")
+	list.Clear()
+	m.groupRows = make(map[string]module.HTMLNode, len(groups))
+	if m.groupEdit != nil && m.groupEdit.name == "" {
+		list.Append(m.groupEditorRow())
+	}
+	collapsed := m.collapsedGroups
+	if m.query != "" {
+		collapsed = m.collapsedSearchGroups
+	}
+	activeGroup := m.libraryGroup
+	if _, visible := groups[activeGroup]; !visible {
+		activeGroup = ""
+	}
+	if activeGroup == "" && collapsed[selected.Group] {
+		activeGroup = selected.Group
+	}
+	selectedHostID := selected.ID
+	if activeGroup != "" {
+		selectedHostID = ""
+	}
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		if name == "" {
+			continue
+		}
+		hosts := groups[name]
+		expanded := !collapsed[name]
+		branch := m.node("group-template").Clone()
+		branch.SetAttribute("id", "group-branch:"+name)
+		header, _ := branch.FindByID("group-header")
+		if !m.relayBrowser.visible {
+			header.SetAttribute("data-editable", "")
+		}
+		button, _ := branch.FindByID("group-toggle")
+		button.SetAttribute("id", "group:"+name)
+		button.SetAttribute("title", name)
+		button.SetAttribute("aria-expanded", strconv.FormatBool(expanded))
+		button.SetAttribute("aria-controls", "group-hosts:"+name)
+		setNode(button, "group-name", name)
+		setNode(button, "group-count", strconv.Itoa(len(hosts)))
+		rename, _ := branch.FindByID("group-rename")
+		rename.SetAttribute("id", "rename-group:"+name)
+		rename.SetAttribute("title", m.tr("重命名分组"))
+		rename.SetAttribute("aria-label", m.tr("重命名分组"))
+		rename.SetHidden(m.relayBrowser.visible)
+		if m.groupEdit != nil && m.groupEdit.name == name {
+			header.RemoveAttribute("class")
+			header.Clear()
+			header.Append(m.groupEditorRow())
+		} else if activeGroup == name {
+			header.SetAttribute("class", "nav-item group-header selected")
+			button.SetAttribute("aria-current", "true")
+		}
+		children, _ := branch.FindByID("group-hosts")
+		children.SetAttribute("id", "group-hosts:"+name)
+		children.SetAttribute("aria-labelledby", "group:"+name)
+		children.SetHidden(!expanded)
+		if expanded {
+			for _, h := range hosts {
+				m.appendHostRow(children, h, selectedHostID)
+			}
+		}
+		list.Append(branch)
+		m.groupRows[name] = branch
+	}
+	for _, h := range groups[""] {
+		m.appendHostRow(list, h, selectedHostID)
+	}
+}
+
+func (m *Mod) appendHostRow(list module.HTMLNode, h store.Host, selectedID string) {
+	row := m.node("host-template").Clone()
+	row.SetAttribute("id", "host-"+h.ID)
+	setNode(row, "host-name", h.Name)
+	if h.Protocol == store.Android {
+		setThemedIcon(row, "host-device", "device-mobile")
+	}
+	button, _ := row.FindByID("host-connect")
+	button.SetAttribute("id", "connect:"+h.ID)
+	button.SetAttribute("title", h.Name)
+	if h.ID == selectedID {
+		button.SetAttribute("class", "nav-item selected")
+		button.SetAttribute("aria-current", "true")
+	}
+	list.Append(row)
+}
+
+func (m *Mod) selectLibraryHost(id string) {
+	m.libraryHost = id
+	m.libraryGroup = ""
+}
+
+func (m *Mod) toggleHostGroup(name string) {
+	m.libraryGroup = name
+	collapsed := &m.collapsedGroups
+	if m.query != "" {
+		collapsed = &m.collapsedSearchGroups
+	}
+	if *collapsed == nil {
+		*collapsed = make(map[string]bool)
+	}
+	if (*collapsed)[name] {
+		delete(*collapsed, name)
+	} else {
+		(*collapsed)[name] = true
+	}
+	m.listDirty = true
+	m.dirty = true
 }
 
 var badgeColors = []string{"#365fa4", "#8050a0", "#267467", "#995036", "#506e31", "#985070", "#416e87", "#775e2a"}
@@ -116,11 +300,16 @@ func (m *Mod) renderTabs(hosts []store.Host) {
 		if tab.detached != nil {
 			continue
 		}
-		index := slices.IndexFunc(hosts, func(h store.Host) bool { return h.ID == tab.selected })
-		if index < 0 {
-			continue
+		var h store.Host
+		if tab.relayHost != nil {
+			h = tab.relayHost.host
+		} else {
+			index := slices.IndexFunc(hosts, func(h store.Host) bool { return h.ID == tab.selected })
+			if index < 0 {
+				continue
+			}
+			h = hosts[index]
 		}
-		h := hosts[index]
 		row := m.node("tab-template").Clone()
 		row.SetAttribute("id", "tab-item:"+h.ID)
 		row.SetAttribute("data-active", strconv.FormatBool(m.page == "rdp" && m.connectionTab == tab))

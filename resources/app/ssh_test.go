@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,22 +282,22 @@ func TestSSHSelectAndCopy(t *testing.T) {
 		}
 		clipboard = ""
 	}
-	chord := func(modifiers ...input.KeyCode) {
+	chord := func(key input.KeyCode, modifiers ...input.KeyCode) {
 		t.Helper()
-		for _, key := range modifiers {
-			state.PressKey(key)
+		for _, modifier := range modifiers {
+			state.PressKey(modifier)
 		}
-		state.PressKey(input.KeyC)
+		state.PressKey(key)
 		frame()
-		state.ReleaseKey(input.KeyC)
-		for _, key := range modifiers {
-			state.ReleaseKey(key)
+		state.ReleaseKey(key)
+		for _, modifier := range modifiers {
+			state.ReleaseKey(modifier)
 		}
 		frame()
 	}
-	chord(input.KeyLeftControl, input.KeyLeftShift)
+	chord(input.KeyC, input.KeyLeftControl, input.KeyLeftShift)
 	checkCopy()
-	chord(input.KeyLeftSuper)
+	chord(input.KeyC, input.KeyLeftSuper)
 	checkCopy()
 
 	// Desktop right clicks are delivered directly to the HTML surface.
@@ -333,7 +334,7 @@ func TestSSHSelectAndCopy(t *testing.T) {
 		s.InputPipe().(io.Closer).Close()
 		<-finished
 	}()
-	chord(input.KeyLeftControl)
+	chord(input.KeyC, input.KeyLeftControl)
 	select {
 	case b := <-sent:
 		if b != 3 || clipboard != "" {
@@ -341,6 +342,76 @@ func TestSSHSelectAndCopy(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Ctrl+C did not send a terminal interrupt")
+	}
+
+	s.writeOutput([]byte(strings.Repeat("history\r\n", s.Height()*3)))
+	state.MoveMouse(startX, startY)
+	frame()
+	for range 2 {
+		state.ScrollMouse(0, 0.2)
+		frame()
+	}
+	if s.offset != 1 {
+		t.Fatalf("scrollback offset after fractional wheel events = %d, want 1", s.offset)
+	}
+	chord(input.KeyPageUp, input.KeyLeftShift)
+	if s.offset != s.Height() {
+		t.Fatalf("scrollback offset after Shift+Page Up = %d, want %d", s.offset, s.Height())
+	}
+	chord(input.KeyPageDown, input.KeyLeftShift)
+	state.ScrollMouse(0, -1)
+	frame()
+	if s.offset != 0 {
+		t.Fatalf("scrollback offset after returning to live output = %d, want 0", s.offset)
+	}
+}
+
+func TestSSHScrollbackSettingAppliesToOpenSession(t *testing.T) {
+	c, m, runtime := mountRuntimeSize(t, 1024, 700)
+	h := store.Host{ID: store.NewID(), Name: "build", Protocol: store.SSH, Address: "localhost", Port: 22, User: "tester", Password: "login"}
+	if err := m.vault.SaveHost(h); err != nil {
+		t.Fatal(err)
+	}
+	tab := &connectionTab{selected: h.ID, frame: &frameTexture{}}
+	m.tabs = append(m.tabs, tab)
+	m.activateTab(tab)
+	m.startSSHTerminal(h, func(ctx context.Context, _ *sshTerminal, _ image.Point, _ <-chan []byte) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	s := tab.ssh
+	s.writeOutput([]byte(strings.Repeat("older\r\n", 5001) + strings.Repeat("recent\r\n", s.Height()+2)))
+	if got := s.ScrollbackLen(); got != 5000 {
+		t.Fatalf("SSH history length = %d, want 5000", got)
+	}
+	s.scroll(5000)
+
+	htmlEvent := func(id string, kind htmlui.EventKind, value string) {
+		t.Helper()
+		if err := runtime.HandleHTMLEvent(htmlui.Event{Entity: c.Content().Root(), ID: id, Kind: kind, Value: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const field = "setting-ssh-scrollback"
+	htmlEvent("nav-settings", htmlui.EventClick, "")
+	if value, _ := attribute(c, field, "value"); value != "5000" {
+		t.Fatalf("scrollback setting value = %q, want 5000", value)
+	}
+	htmlEvent(field, htmlui.EventInput, "5001")
+	htmlEvent(field+"-save", htmlui.EventClick, "")
+	if got := m.vault.Settings().SSHScrollbackLines; got != 5000 {
+		t.Fatalf("out-of-range limit changed the setting to %d", got)
+	}
+	htmlEvent(field, htmlui.EventInput, "2")
+	htmlEvent(field+"-save", htmlui.EventClick, "")
+	if err := runtime.Update(1.0 / 60); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.vault.Settings().SSHScrollbackLines; got != 2 {
+		t.Fatalf("saved SSH scrollback limit = %d, want 2", got)
+	}
+	if got := s.ScrollbackLen(); got != 2 || s.offset != 2 || s.ScrollbackCellAt(0, 0).Content != "r" {
+		t.Fatalf("SSH scrollback after reducing its limit has %d rows at offset %d", got, s.offset)
 	}
 }
 
@@ -367,6 +438,30 @@ func TestSSHSelectScrollback(t *testing.T) {
 	s.writeOutput([]byte("\r\nnew"))
 	if got := s.selectedText(); got != "" {
 		t.Fatalf("expired history kept a selection of %q", got)
+	}
+}
+
+func TestSSHScrollbackKeepsVisibleRowDuringOutput(t *testing.T) {
+	s := &sshTerminal{Emulator: newSSHEmulator(12, 2)}
+	defer s.Emulator.Close()
+	s.SetScrollbackSize(3)
+	s.writeOutput([]byte("one\r\ntwo\r\nthree\r\nfour"))
+	s.scroll(1)
+	for _, step := range []struct {
+		output, firstCell string
+		offset            int
+	}{
+		{"five", "t", 2},
+		{"six", "t", 3},
+		{"seven", "t", 3},
+		{"eight", "f", 3},
+	} {
+		s.writeOutput([]byte("\r\n" + step.output))
+		history := s.historyRows()
+		cell := s.screenCell(0, history-s.offset, history)
+		if cell == nil || cell.Content != step.firstCell || s.offset != step.offset {
+			t.Fatalf("after %q, top cell = %+v at offset %d, want %q at offset %d", step.output, cell, s.offset, step.firstCell, step.offset)
+		}
 	}
 }
 

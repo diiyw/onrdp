@@ -21,28 +21,56 @@ func (m *Mod) tabFor(hostID string) *connectionTab {
 	return nil
 }
 
+// Background tabs may still display a snapshot from before the session ended.
+func (tab *connectionTab) sessionStatus() rdpclient.Snapshot {
+	if tab.client != nil {
+		return tab.client.Status()
+	}
+	if tab.mirror != nil && tab.mirror.run != nil {
+		run := tab.mirror.run
+		if run.cancelledForSwitch || run == tab.mirror.exitRun {
+			return rdpclient.Snapshot{State: rdpclient.StateConnecting}
+		}
+		if done, err := run.native.State(); done {
+			return rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
+		}
+		width, height := run.native.FrameSize()
+		if width > 0 && height > 0 {
+			return rdpclient.Snapshot{State: rdpclient.StateConnected, Width: width, Height: height}
+		}
+		return rdpclient.Snapshot{State: rdpclient.StateConnecting}
+	}
+	return tab.status
+}
+
 func (m *Mod) openHost(id string) {
 	if tab := m.tabFor(id); tab != nil {
 		m.activateTab(tab)
 		return
 	}
-	h, ok := m.findHost(id)
-	if !ok {
-		return
-	}
-	switch {
-	case h.Protocol == store.Android && m.window == nil:
-		m.toast(i18n.NewError("Android 投屏仅适用于桌面版"))
-		return
-	case h.Protocol == store.SSH && m.window == nil:
-		m.toast(i18n.NewError("SSH 终端仅适用于桌面版"))
-		return
-	case h.Protocol == store.RustDesk && (m.window == nil || !rustDeskSupported):
-		m.toast(i18n.NewError("当前平台不支持 RustDesk 连接"))
-		return
+	h, local := m.findHost(id)
+	var remote *relayHost
+	if local {
+		switch {
+		case h.Protocol == store.Android && m.window == nil:
+			m.toast(i18n.NewError("Android 投屏仅适用于桌面版"))
+			return
+		case h.Protocol == store.SSH && m.window == nil:
+			m.toast(i18n.NewError("SSH 终端仅适用于桌面版"))
+			return
+		case h.Protocol == store.RustDesk && (m.window == nil || !rustDeskSupported):
+			m.toast(i18n.NewError("当前平台不支持 RustDesk 连接"))
+			return
+		}
+	} else {
+		remote = m.findRelayHost(id)
+		if remote == nil {
+			return
+		}
 	}
 	tab := &connectionTab{
 		selected:   id,
+		relayHost:  remote,
 		badgeColor: m.nextBadgeColor(),
 		frame:      &frameTexture{tabID: store.NewID(), previous: m.library.frame.previous},
 	}
@@ -52,7 +80,11 @@ func (m *Mod) openHost(id string) {
 	tab.target.bind(m.host)
 	m.tabs = append(m.tabs, tab)
 	m.activateTab(tab)
-	m.startConnection(h)
+	if remote == nil {
+		m.startConnection(h)
+	} else {
+		m.startRelaySession(remote)
+	}
 	m.updateInputControl()
 	m.renderToolbar()
 }
@@ -78,6 +110,11 @@ func (m *Mod) startConnection(h store.Host) {
 }
 
 func (m *Mod) retryConnection() {
+	if m.relayHost != nil {
+		m.startRelaySession(m.relayHost)
+		m.dirty = true
+		return
+	}
 	h, found := m.findHost(m.selected)
 	if m.mirror != nil {
 		if found {
@@ -103,7 +140,7 @@ func (m *Mod) activateTab(tab *connectionTab) {
 	}
 	m.releaseDesktopInput()
 	m.useTab(tab)
-	m.libraryHost = tab.selected
+	m.selectLibraryHost(tab.selected)
 	m.route("rdp")
 	m.revealTab = true
 	if tab.mirror != nil {
@@ -188,6 +225,14 @@ func (m *Mod) configureWindowControls(osName string) {
 	}
 	m.hide("window-controls", false)
 	m.node("titlebar").SetAttribute("data-window-controls", "right")
+	if osName == "windows" && m.window != nil && !m.window.IsSession() {
+		m.window.SetFrameVisible = func(visible bool) {
+			m.node("shell").SetAttribute("data-window-frame", strconv.FormatBool(visible))
+			if m.host.RequestRender != nil {
+				m.host.RequestRender()
+			}
+		}
+	}
 }
 
 func (m *Mod) titleDragRegion(x, y float64) bool {

@@ -80,8 +80,13 @@ func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
 	}
 	switch event.Kind {
 	case scene.InputEventWheel:
-		s.scroll(int(event.WheelY) * 3)
-		if selection.dragging {
+		if s.IsAltScreen() {
+			return
+		}
+		delta := s.wheelRemainder + event.WheelY*3
+		lines := int(delta)
+		s.wheelRemainder = delta - float32(lines)
+		if s.scroll(lines) && selection.dragging {
 			if point, ok := m.sshSelectionPoint(event.X, event.Y, true); ok {
 				selection.end = point
 			}
@@ -95,9 +100,7 @@ func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
 				*selection = sshSelection{anchor: point, end: point, dragging: true}
 			}
 		case input.MouseRight:
-			if selection.anchor != selection.end && !selection.dragging && m.host != nil && m.host.SetClipboardText != nil {
-				m.openSSHCopyMenu(event.X, event.Y)
-			}
+			m.openSSHCopyMenu(event.X, event.Y)
 		}
 	}
 }
@@ -108,7 +111,19 @@ func (m *Mod) openSSHCopyMenu(x, y float32) {
 	if !ok || !visible || !containsPoint(stage, x, y) {
 		return
 	}
-	const width, height = 144, 38
+	selection := m.ssh.selection
+	canCopy := selection.anchor != selection.end && !selection.dragging && m.host != nil && m.host.SetClipboardText != nil
+	canPaste := m.host != nil && (m.host.Context != nil || m.ssh.clipboard.enabled) && m.vault.Settings().Clipboard
+	if !canCopy && !canPaste {
+		return
+	}
+	m.hide("ssh-copy", !canCopy)
+	m.hide("ssh-paste", !canPaste)
+	const width = 144
+	height := float32(38)
+	if canCopy && canPaste {
+		height += 28
+	}
 	left := max(0, min(x-shell.X, shell.Width-width))
 	top := max(0, min(y-shell.Y, shell.Height-height))
 	m.node("ssh-copy-menu").SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx", left, top))
@@ -179,14 +194,17 @@ func (m *Mod) sshKeys(state *input.State) bool {
 			m.closeSSHCopyMenu()
 			return true
 		}
-		if key == input.KeyV && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
-			if m.vault.Settings().Clipboard && m.host != nil && m.host.Context != nil {
-				if text, ok := m.host.Context.ClipboardText(); ok {
-					m.closeSSHCopyMenu()
-					s.clearSelection()
-					s.Paste(strings.ReplaceAll(text, "\x1b", ""))
-				}
+		if mods == input.ModifierShift && !s.IsAltScreen() && (key == input.KeyPageUp || key == input.KeyPageDown) {
+			m.closeSSHCopyMenu()
+			lines := max(1, s.Height()-1)
+			if key == input.KeyPageDown {
+				lines = -lines
 			}
+			s.scroll(lines)
+			return true
+		}
+		if key == input.KeyV && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
+			m.pasteSSHClipboard()
 			return true
 		}
 		event := vt.KeyPressEvent{Code: sshKeys[key]}

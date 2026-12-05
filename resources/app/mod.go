@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -39,6 +38,7 @@ type connectionTab struct {
 	mirror             *androidMirror
 	ssh                *sshTerminal
 	reconnectRequested bool
+	relayHost          *relayHost
 }
 
 // Mod owns the address book and the shared window displaying the active tab.
@@ -48,8 +48,14 @@ type Mod struct {
 	tabs                  []*connectionTab
 	resumeTab             *connectionTab
 	libraryHost           string
+	libraryGroup          string
 	picker                *hostPicker
+	hostGroupPickerOpen   bool
 	sidebarCollapsed      bool
+	sidebarAddOpen        bool
+	groupRows             map[string]module.HTMLNode
+	groupEdit             *groupEditor
+	hostDrag              hostDrag
 	images                *htmlui.Images
 	toastUntil            time.Time
 	fields                map[string]string
@@ -69,7 +75,8 @@ type Mod struct {
 	remoteX               int
 	remoteY               int
 	elapsed               float32
-	groupFilter           string
+	collapsedGroups       map[string]bool
+	collapsedSearchGroups map[string]bool
 	pressed               [3]bool
 	heldKeys              []rdpclient.Key
 	dirty                 bool
@@ -81,11 +88,16 @@ type Mod struct {
 	android               androidPicker
 	sshHostKeyDir         string
 	sshCopyMenu           bool
+	sshCredentialPicker   string
 	sshAuthenticatorDraft *authenticator.Token
+	sshAuthenticatorReuse sshAuthenticatorSource
 	sshAuthDialog         *sshAuthDialog
 	updates               appUpdate
 	sshOTPPromptsDraft    string
+	sshScrollbackDraft    string
 	mcp                   mcpSettings
+	relaySettings         relaySettings
+	relayBrowser          relayBrowser
 }
 
 type rowClick struct {
@@ -213,7 +225,7 @@ func (m *Mod) Install(c *module.Context) error {
 		m.node("shell").Append(toolbar)
 		m.hide("titlebar", true)
 		m.revealTab = false
-		if h, ok := m.findHost(tab.selected); ok && m.host.SetWindowTitle != nil {
+		if h, ok := m.sessionHost(); ok && m.host.SetWindowTitle != nil {
 			m.host.SetWindowTitle(h.Name + " · OnRDP")
 		}
 		return nil
@@ -222,6 +234,7 @@ func (m *Mod) Install(c *module.Context) error {
 		m.updates.client = update.New()
 	}
 	m.mountMCP()
+	m.mountRelay()
 	m.route("hosts")
 	m.settings()
 	m.renderLists()
@@ -244,6 +257,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 		}
 	}
 	m.syncAndroidDevices()
+	m.syncRelayBrowser(c)
 	m.syncUpdates(time.Now())
 	if m.revealTab {
 		m.revealActiveTab(c)
@@ -294,6 +308,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			tab.startPendingMirror(m.vault.Settings().Clipboard, tab.target.wake)
 		}
 		if tab.ssh != nil {
+			tab.ssh.syncScrollbackLimit(m.vault.Settings().SSHScrollbackLines)
 			tab.drainSSH()
 		}
 	}
@@ -328,6 +343,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			host.RequestRender()
 		}
 	}
+	m.focusGroupEditor(c)
 	return m.syncToolbarTooltip(c)
 }
 
@@ -361,7 +377,7 @@ func (m *Mod) clipboardShared() bool {
 	if m.client == nil || !m.vault.Settings().Clipboard {
 		return false
 	}
-	h, ok := m.findHost(m.selected)
+	h, ok := m.sessionHost()
 	return ok && h.Protocol != store.RustDesk && h.Clipboard
 }
 
@@ -392,6 +408,11 @@ func (m *Mod) statusText(status rdpclient.Snapshot) string {
 
 func (m *Mod) route(page string) {
 	m.closeHostPicker()
+	m.setHostGroupPicker(false)
+	m.setSSHCredentialPicker("")
+	m.setSidebarAddMenu(false)
+	m.cancelGroupEdit()
+	m.cancelHostDrag()
 	m.lastRowClick = rowClick{}
 	m.hideToolbarTooltip()
 	if m.page == "rdp" && page != "rdp" {
@@ -403,15 +424,17 @@ func (m *Mod) route(page string) {
 	m.page = page
 	m.focusHostName = page == "edit"
 	m.focusInput = page == "rdp"
-	for _, p := range []string{"hosts", "settings", "edit", "rdp"} {
+	for _, p := range []string{"hosts", "settings", "relay", "edit", "rdp"} {
 		m.hide(p+"-page", p != page)
 	}
 	m.layoutSidebar()
-	if page == "hosts" {
+	if page == "hosts" && !m.relayBrowser.visible {
 		m.node("nav-home").SetAttribute("aria-current", "page")
 	} else {
 		m.node("nav-home").RemoveAttribute("aria-current")
 	}
+	selectSource(m.node("nav-settings"), page == "settings")
+	selectSource(m.node("nav-relay"), page == "relay" || (page == "hosts" && m.relayBrowser.visible))
 	m.hide("rdp-toolbar", page != "rdp")
 	m.updateInputControl()
 	m.renderToolbar()
@@ -426,38 +449,6 @@ func selectSource(node module.HTMLNode, selected bool) {
 	}
 	node.SetAttribute("class", class)
 	node.SetAttribute("aria-current", current)
-}
-
-func (m *Mod) renderSources(hosts []store.Host) {
-	counts := make(map[string]int)
-	for _, h := range hosts {
-		if h.Group != "" {
-			counts[h.Group]++
-		}
-	}
-	if counts[m.groupFilter] == 0 {
-		m.groupFilter = ""
-	}
-	inLibrary := m.page == "hosts" || m.page == "edit"
-	selectSource(m.node("nav-hosts"), inLibrary && m.groupFilter == "")
-	selectSource(m.node("nav-settings"), m.page == "settings")
-	title := m.groupFilter
-	if title == "" {
-		title = m.tr("全部主机")
-	}
-	m.text("collection-title", title)
-	groups := m.node("group-list")
-	groups.Clear()
-	m.hide("source-groups", len(counts) == 0)
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		row := m.node("group-template").Clone()
-		row.SetAttribute("id", "group:"+name)
-		row.SetAttribute("title", name)
-		selectSource(row, inLibrary && m.groupFilter == name)
-		setNode(row, "group-name", name)
-		setNode(row, "group-count", strconv.Itoa(counts[name]))
-		groups.Append(row)
-	}
 }
 
 func (m *Mod) toast(err error) {
@@ -482,6 +473,13 @@ func (m *Mod) findHost(id string) (store.Host, bool) {
 	return store.Host{}, false
 }
 
+func (m *Mod) sessionHost() (store.Host, bool) {
+	if m.relayHost != nil {
+		return m.relayHost.host, true
+	}
+	return m.findHost(m.selected)
+}
+
 func setNode(root module.HTMLNode, id, text string) {
 	if n, ok := root.FindByID(id); ok {
 		n.SetText(text)
@@ -503,10 +501,16 @@ func (m *Mod) connect(h store.Host) {
 		return
 	}
 	m.releaseDesktopInput()
-	settings := m.vault.Settings()
+	cfg := desktopConfig(h, m.vault.Settings())
+	m.sessionQuality = cfg.Quality
+	m.client.Connect(cfg)
+	m.showConnecting(cfg.Width, cfg.Height)
+}
+
+func desktopConfig(h store.Host, settings store.Settings) rdpclient.Config {
 	width, height := h.Resolution()
-	m.sessionQuality = rdpclient.Quality(h.Quality).Normalized()
-	width, height = m.sessionQuality.Resolution(width, height)
+	quality := rdpclient.Quality(h.Quality).Normalized()
+	width, height = quality.Resolution(width, height)
 	cfg := rdpclient.Config{
 		Host:          h.Address,
 		Port:          h.Port,
@@ -515,7 +519,7 @@ func (m *Mod) connect(h store.Host) {
 		Domain:        h.Domain,
 		Width:         width,
 		Height:        height,
-		Quality:       m.sessionQuality,
+		Quality:       quality,
 		Clipboard:     settings.Clipboard && (h.Protocol == store.RustDesk || h.Clipboard),
 		Reconnect:     settings.Reconnect,
 		Console:       h.ConsoleMode,
@@ -526,9 +530,11 @@ func (m *Mod) connect(h store.Host) {
 		cfg.Protocol = rdpclient.ProtocolVNC
 		cfg.VNCPreferRaw, cfg.VNCUpdateRate = h.VNCPreferRaw, h.VNCUpdateRate
 		cfg.Width, cfg.Height = 0, 0
-		width, height = 0, 0
 	}
-	m.client.Connect(cfg)
+	return cfg
+}
+
+func (m *Mod) showConnecting(width, height int) {
 	m.statusLine = m.tr("正在连接…")
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting, Width: width, Height: height}
 	m.hide("rdp-error", true)
@@ -574,13 +580,21 @@ func (m *Mod) applySessionFrame(regions []rdpclient.Region, width, height int, g
 }
 
 func (m *Mod) edit(c *module.Context, id string) {
-	h := store.Host{ID: store.NewID(), Group: m.groupFilter, Port: 3389, Width: 1600, Height: 900, Clipboard: true}
+	if strings.HasPrefix(id, relayHostPrefix) {
+		return
+	}
+	if m.relayBrowser.visible {
+		m.showRelayHosts(c, false)
+	}
+	h := store.Host{ID: store.NewID(), Port: 3389, Width: 1600, Height: 900, Clipboard: true}
 	if id != "" {
 		var ok bool
 		h, ok = m.findHost(id)
 		if !ok {
 			return
 		}
+	} else if selected, ok := m.findHost(m.libraryHost); ok {
+		h.Group = selected.Group
 	}
 	m.clearSSHAuthenticatorDraft(c)
 	m.draft = h
@@ -670,6 +684,9 @@ func (m *Mod) renderHostProtocol() {
 	vnc := m.draft.Protocol == store.VNC
 	ssh := m.draft.Protocol == store.SSH
 	rdp := !android && !rustDesk && !vnc && !ssh
+	if !ssh {
+		m.setSSHCredentialPicker("")
+	}
 	m.choice("protocol-ssh", ssh)
 	m.hide("ssh-port", !ssh)
 	m.hide("ssh-credentials", !ssh)
@@ -847,11 +864,13 @@ func (m *Mod) save(c *module.Context) {
 		m.toast(err)
 		return
 	}
-	m.libraryHost = h.ID
+	m.selectLibraryHost(h.ID)
+	delete(m.collapsedGroups, h.Group)
+	delete(m.collapsedSearchGroups, h.Group)
 	m.clearSecrets(c)
 	m.listDirty = true
 	m.route("hosts")
-	if h.Protocol == store.SSH && h.SSHKeyPath == "" {
+	if h.Protocol == store.SSH && h.SSHKeyPath == "" && h.Password != "" {
 		m.showToast(m.tr("SSH 登录密码已加密保存"))
 	}
 }
@@ -925,6 +944,8 @@ func (m *Mod) settings() {
 	m.toggle("setting-reconnect", settings.Reconnect)
 	m.toggle("setting-clipboard", settings.Clipboard)
 	m.renderMCPSettings(settings.MCP)
+	m.renderRelaySettings()
+	m.renderRelayBrowser()
 	m.renderUpdate()
 }
 
@@ -980,16 +1001,44 @@ func (m *Mod) saveSSHOTPPrompts(c *module.Context) {
 	m.dirty = true
 }
 
+func (m *Mod) saveSSHScrollback(c *module.Context) {
+	if m.page != "settings" {
+		return
+	}
+	lines, err := strconv.Atoi(strings.TrimSpace(m.sshScrollbackDraft))
+	if err != nil || lines < 1 || lines > store.MaxSSHScrollbackLines {
+		m.toast(i18n.NewError("请输入 1 到 %d 之间的整数。", store.MaxSSHScrollbackLines))
+		return
+	}
+	settings := m.vault.Settings()
+	settings.SSHScrollbackLines = lines
+	if err := m.vault.SaveSettings(settings); err != nil {
+		m.toast(err)
+		return
+	}
+	m.sshScrollbackDraft = strconv.Itoa(lines)
+	m.value(c, "setting-ssh-scrollback", m.sshScrollbackDraft)
+	for _, tab := range m.tabs {
+		if tab.ssh != nil && tab.detached != nil {
+			tab.target.wake()
+		}
+	}
+	m.showToast(m.tr("SSH 滚动历史行数已保存"))
+	m.dirty = true
+}
+
 func (m *Mod) renderSession() {
-	h, ok := m.findHost(m.selected)
+	h, ok := m.sessionHost()
 	if !ok {
 		return
 	}
 	m.text("rdp-title", h.Name)
-	switch h.Protocol {
-	case store.VNC:
+	switch {
+	case m.relayHost != nil:
+		m.text("rdp-address", h.Address+" · "+m.relayHost.conn.peer.Address)
+	case h.Protocol == store.VNC:
 		m.text("rdp-address", h.Endpoint())
-	case store.RustDesk, store.Android:
+	case h.Protocol == store.RustDesk || h.Protocol == store.Android:
 		m.text("rdp-address", h.Address)
 	default:
 		m.text("rdp-address", h.User+"@"+h.Endpoint())
@@ -1046,6 +1095,17 @@ func (m *Mod) launcherKeys(c *module.Context) {
 		switch {
 		case m.confirm != "":
 			m.click(c, "confirm-cancel")
+		case m.sidebarAddOpen:
+			m.setSidebarAddMenu(false)
+		case m.groupEdit != nil:
+			m.cancelGroupEdit()
+		case m.hostGroupPickerOpen:
+			m.setHostGroupPicker(false)
+			if button, ok := c.Content().HTMLControl(c.Content().Root(), "host-group-choose"); ok {
+				c.Content().Focus(button)
+			}
+		case m.hostDrag.id != "":
+			m.cancelHostDrag()
 		case m.page == "edit":
 			m.click(c, "edit-cancel")
 		}
@@ -1066,7 +1126,7 @@ func (m *Mod) launcherKeys(c *module.Context) {
 		if field, ok := c.Content().HTMLControl(c.Content().Root(), "search"); ok {
 			c.Content().Focus(field)
 		}
-	case m.page != "edit" && chord(input.KeyN):
+	case m.page != "edit" && !m.relayBrowser.visible && chord(input.KeyN):
 		m.edit(c, "")
 	case m.page == "edit" && chord(input.KeyS):
 		m.save(c)
@@ -1253,6 +1313,9 @@ func unicodeOnly(text string) string {
 
 func (m *Mod) requestConfirm(kind, title, description string, args ...any) {
 	m.closeHostPicker()
+	m.setSidebarAddMenu(false)
+	m.cancelGroupEdit()
+	m.cancelHostDrag()
 	m.releaseDesktopInput()
 	m.hideToolbarTooltip()
 	m.confirm = kind
@@ -1296,6 +1359,10 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		}
 		return nil
 	case htmlui.EventSubmit:
+		if event.HTMLID == "group-name-input" && m.confirm == "" {
+			m.saveGroup(c)
+			return nil
+		}
 		if m.confirm == "ssh-auth" && strings.HasPrefix(event.HTMLID, "confirm-ssh-answer-") {
 			m.finishSSHAuth(c, true)
 			return nil
@@ -1305,6 +1372,14 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		}
 		if m.page == "edit" && m.confirm == "" && m.draft.Protocol == store.SSH && event.HTMLID == "field-ssh-password" {
 			m.save(c)
+			return nil
+		}
+		if m.page == "relay" && (event.HTMLID == "relay-address" || event.HTMLID == "relay-key") {
+			m.connectRelay()
+			return nil
+		}
+		if event.HTMLID == "setting-ssh-scrollback" && m.confirm == "" {
+			m.saveSSHScrollback(c)
 			return nil
 		}
 		if event.HTMLID == "rdp-input" && m.mirror != nil {
@@ -1327,6 +1402,12 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			return nil
 		}
 	default:
+		if m.sidebarAddOpen && event.Event.Kind == scene.InputEventPress {
+			menu, _ := m.node("sidebar-add-menu").Bounds()
+			if event.HTMLID != "sidebar-add" && !containsPoint(menu, event.Event.X, event.Event.Y) {
+				m.setSidebarAddMenu(false)
+			}
+		}
 		if m.picker != nil {
 			m.pickerPointer(c, event)
 			return nil
@@ -1337,6 +1418,9 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			} else {
 				m.queueAndroidAPK(event.Event.File)
 			}
+			return nil
+		}
+		if m.hostDragPointer(c, event) {
 			return nil
 		}
 		if m.page == "rdp" {
@@ -1378,7 +1462,7 @@ func (m *Mod) activateRow(c *module.Context, event module.Input, now time.Time) 
 	if m.page == "edit" {
 		m.clearSecrets(c)
 	}
-	m.libraryHost = strings.TrimPrefix(event.HTMLID, "connect:")
+	m.selectLibraryHost(strings.TrimPrefix(event.HTMLID, "connect:"))
 	m.listDirty = true
 	if m.page != "hosts" {
 		m.route("hosts")
@@ -1389,6 +1473,10 @@ func (m *Mod) activateRow(c *module.Context, event module.Input, now time.Time) 
 }
 
 func (m *Mod) input(id, value string) {
+	if id == "group-name-input" && m.groupEdit != nil {
+		m.groupEdit.value = value
+		return
+	}
 	if strings.HasPrefix(id, "field-") {
 		m.fields[strings.TrimPrefix(id, "field-")] = value
 		if id == "field-ssh-key" {
@@ -1404,18 +1492,37 @@ func (m *Mod) input(id, value string) {
 		return
 	}
 	if id == "search" {
-		m.query = value
-		m.listDirty = true
-		m.dirty = true
+		query := strings.TrimSpace(value)
+		if query != m.query {
+			m.cancelGroupEdit()
+			m.query = query
+			m.collapsedSearchGroups = nil
+			m.listDirty = true
+			m.dirty = true
+		}
 	}
 	if m.page == "settings" {
 		switch id {
 		case "setting-ssh-otp-prompts":
 			m.sshOTPPromptsDraft = value
+		case "setting-ssh-scrollback":
+			m.sshScrollbackDraft = value
 		case "setting-mcp-ip":
 			m.mcp.ip = value
 		case "setting-mcp-port":
 			m.mcp.port = value
+		case "setting-relay-ip":
+			m.relaySettings.ip = value
+		case "setting-relay-port":
+			m.relaySettings.port = value
+		}
+	}
+	if m.page == "relay" {
+		switch id {
+		case "relay-address":
+			m.relayBrowser.address = value
+		case "relay-key":
+			m.relayBrowser.key = value
 		}
 	}
 }
@@ -1484,7 +1591,7 @@ func (m *Mod) pointer(event module.Input) {
 			}
 		}
 	case scene.InputEventWheel:
-		notches := int(-event.Event.WheelY)
+		notches := int(event.Event.WheelY)
 		if notches == 0 {
 			notches = int(-event.Event.WheelX)
 			pointer.Wheel(x, y, notches, true)
@@ -1535,8 +1642,27 @@ func (m *Mod) remotePoint(x, y float32) (int, int, bool) {
 func (m *Mod) resetInput(c *module.Context) { m.value(c, "rdp-input", "") }
 
 func (m *Mod) click(c *module.Context, id string) {
+	if id == "host-group-choose" {
+		m.toggleHostGroupPicker(c)
+		return
+	}
+	if group, ok := strings.CutPrefix(id, "host-group-option:"); ok {
+		m.chooseHostGroup(c, group)
+		return
+	}
+	m.setHostGroupPicker(false)
+	if id == "sidebar-add" {
+		m.closeHostPicker()
+		m.setSidebarAddMenu(!m.sidebarAddOpen)
+		return
+	}
+	m.setSidebarAddMenu(false)
 	if id == "ssh-copy" {
 		m.copySSHSelection()
+		return
+	}
+	if id == "ssh-paste" {
+		m.pasteSSHClipboard()
 		return
 	}
 	if id == "new-tab" {
@@ -1552,14 +1678,15 @@ func (m *Mod) click(c *module.Context, id string) {
 		return
 	}
 	m.closeHostPicker()
-	if m.page == "edit" && (strings.HasPrefix(id, "nav-") || strings.HasPrefix(id, "group:") || strings.HasPrefix(id, "tab:")) {
+	if m.page == "edit" && (strings.HasPrefix(id, "nav-") || strings.HasPrefix(id, "tab:")) {
 		m.clearSecrets(c)
 	}
 	if prefix, value, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
 		case "group":
-			m.groupFilter = value
-			m.route("hosts")
+			m.toggleHostGroup(value)
+		case "rename-group":
+			m.beginGroupEdit(c, value)
 		case "android-device":
 			m.selectAndroidDevice(c, value)
 		case "android-key":
@@ -1568,6 +1695,10 @@ func (m *Mod) click(c *module.Context, id string) {
 			m.selectDisplay(value)
 		case "language":
 			m.setLanguage(value)
+		case "ssh-key-path":
+			m.chooseSSHKey(c, value)
+		case "ssh-authenticator-source":
+			m.chooseSSHAuthenticator(c, value)
 		case "connect", "pick-host":
 			wasEditing := m.page == "edit"
 			m.openHost(value)
@@ -1586,10 +1717,10 @@ func (m *Mod) click(c *module.Context, id string) {
 			}
 			if tab.ssh != nil {
 				tab.drainSSH()
-				if tab.status.State == rdpclient.StateClosed {
-					m.closeTab(value)
-					return
-				}
+			}
+			if tab.sessionStatus().State == rdpclient.StateClosed {
+				m.closeTab(value)
+				return
 			}
 			m.requestConfirm(id, "断开连接？", "远程桌面会话将关闭，未保存的工作可能丢失。")
 		case "edit":
@@ -1604,12 +1735,20 @@ func (m *Mod) click(c *module.Context, id string) {
 			m.route("hosts")
 		}
 	case "nav-home":
-		m.sidebarCollapsed = false
-		m.route("hosts")
-	case "nav-hosts":
-		m.groupFilter = ""
-		m.route("hosts")
+		m.showRelayHosts(c, false)
+	case "nav-relay":
+		m.relayPage(c)
+	case "relay-connect":
+		m.connectRelay()
+	case "relay-view":
+		if m.relayBrowser.connection != nil {
+			m.showRelayHosts(c, true)
+		}
+	case "relay-disconnect":
+		m.disconnectRelay(c)
 	case "sidebar-toggle":
+		m.cancelGroupEdit()
+		m.cancelHostDrag()
 		m.sidebarCollapsed = !m.sidebarCollapsed
 		m.layoutSidebar()
 	case "window-close":
@@ -1629,18 +1768,24 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "detail-connect":
 		m.openHost(m.libraryHost)
 	case "nav-settings":
-		entering := m.page != "settings"
+		if m.page == "settings" {
+			m.route("hosts")
+			return
+		}
 		m.settings()
 		m.route("settings")
-		if entering {
-			m.sshOTPPromptsDraft = m.vault.Settings().SSHOTPPrompts
-			if err := c.Content().SyncHTML(); err != nil {
-				m.toast(err)
-			}
-			m.value(c, "setting-ssh-otp-prompts", m.sshOTPPromptsDraft)
-			m.resetMCPForm(c)
-			m.renderMCPSettings(m.vault.Settings().MCP)
+		settings := m.vault.Settings()
+		m.sshOTPPromptsDraft = settings.SSHOTPPrompts
+		m.sshScrollbackDraft = strconv.Itoa(settings.SSHScrollbackLines)
+		if err := c.Content().SyncHTML(); err != nil {
+			m.toast(err)
 		}
+		m.value(c, "setting-ssh-otp-prompts", m.sshOTPPromptsDraft)
+		m.value(c, "setting-ssh-scrollback", m.sshScrollbackDraft)
+		m.resetMCPForm(c)
+		m.resetRelaySettings(c)
+		m.renderRelaySettings()
+		m.renderMCPSettings(m.vault.Settings().MCP)
 	case "update-check":
 		m.checkUpdates()
 	case "update-install":
@@ -1691,9 +1836,17 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.refreshDisplays()
 	case "add-host", "empty-add":
 		m.edit(c, "")
+	case "add-group":
+		m.beginGroupEdit(c, "")
+	case "group-save":
+		m.saveGroup(c)
+	case "group-cancel":
+		m.cancelGroupEdit()
 	case "field-clipboard":
 		m.draft.Clipboard = !m.draft.Clipboard
 		m.toggle("field-clipboard", m.draft.Clipboard)
+	case "ssh-key-choose", "ssh-authenticator-choose":
+		m.toggleSSHCredentialPicker(strings.TrimSuffix(id, "-choose"))
 	case "ssh-authenticator-import", "ssh-authenticator-remove",
 		"ssh-authenticator-autofill", "ssh-authenticator-autosubmit":
 		m.clickSSHAuthenticator(c, id)
@@ -1781,6 +1934,23 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.setting(id)
 	case "setting-ssh-otp-save":
 		m.saveSSHOTPPrompts(c)
+	case "setting-ssh-scrollback-save":
+		m.saveSSHScrollback(c)
+	case "setting-relay-action":
+		m.toggleRelay(c)
+	case "setting-relay-show-key":
+		r := &m.relaySettings
+		r.showKey = r.server != nil && !r.showKey
+		key := ""
+		if r.showKey {
+			key = r.key
+		}
+		m.value(c, "setting-relay-key", key)
+		m.renderRelaySettings()
+	case "setting-relay-copy":
+		if m.relaySettings.server != nil && m.host != nil && m.host.SetClipboardText != nil {
+			m.host.SetClipboardText(m.relaySettings.key, nil)
+		}
 	case "setting-mcp-enabled":
 		m.mcp.enabled = !m.mcp.enabled
 		m.toggle(id, m.mcp.enabled)
@@ -1877,7 +2047,7 @@ func (m *Mod) desktopResolution() (int, int) {
 			}
 		}
 	}
-	if h, ok := m.findHost(m.selected); ok {
+	if h, ok := m.sessionHost(); ok {
 		return m.sessionQuality.Resolution(h.Resolution())
 	}
 	return 0, 0
@@ -1915,6 +2085,13 @@ func (m *Mod) confirmed(c *module.Context) {
 // back so a remount starts from the project provider instead of a disposed one.
 func (m *Mod) Destroy(c *module.Context) error {
 	m.closeMCP()
+	m.closeRelay()
+	if m.relayBrowser.cancel != nil {
+		m.relayBrowser.cancel()
+	}
+	if m.relayBrowser.connection != nil {
+		m.relayBrowser.connection.cancel()
+	}
 	if m.updates.timer != nil {
 		m.updates.timer.Stop()
 	}

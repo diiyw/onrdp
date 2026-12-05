@@ -43,6 +43,11 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 			windowPlan.Spec.Window.TitleBarHeight = 0
 			windowPlan.Spec.Window.CornerRadius = 0
 			windowPlan.Spec.Window.Transparent = false
+		} else if runtime.GOOS == "windows" {
+			// Let the renderer composite the rounded frame with per-pixel alpha.
+			windowPlan.Spec.Window.Transparent = true
+			windowPlan.Spec.Window.Border = new(false)
+			windowPlan.Spec.ClearColor = "#00000000"
 		}
 		app, err := newProjectWindow(windowPlan, source, w)
 		if err != nil {

@@ -1,0 +1,194 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"strconv"
+	"testing"
+	"time"
+
+	"onrdp/internal/rdpclient"
+	"onrdp/internal/relay"
+	"onrdp/internal/store"
+
+	"github.com/onix-engine/onix/input"
+)
+
+func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
+	serverContext, server := mountFixture(t)
+	clientContext, client, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	state, frame := launcherFrames(t, runtime, world)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ready := make(chan struct{})
+	inputReceived := make(chan struct{})
+	targetClosed := make(chan error, 1)
+	go func() {
+		targetClosed <- runVNCFixture(listener, ready, func(socket net.Conn) error {
+			close(inputReceived)
+			_, err := socket.Read(make([]byte, 1))
+			return err
+		})
+	}()
+
+	target := store.Host{ID: "vnc", Name: "Test VNC", Protocol: store.VNC, Address: "127.0.0.1",
+		Port: listener.Addr().(*net.TCPAddr).Port, Group: "Remote hosts"}
+	private := store.Host{ID: "rdp", Name: "Test RDP", Address: "127.0.0.1", Port: 3389,
+		User: "private-user", Password: "private-password"}
+	for _, h := range []store.Host{target, private} {
+		if err := server.vault.SaveHost(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.vault.SaveHost(store.Host{ID: target.ID, Name: "Local VNC", Protocol: store.VNC, Address: "localhost", Port: 5900}); err != nil {
+		t.Fatal(err)
+	}
+
+	portProbe, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := portProbe.Addr().(*net.TCPAddr).Port
+	portProbe.Close()
+	server.click(serverContext, "nav-settings")
+	server.input("setting-relay-ip", "127.0.0.1")
+	server.input("setting-relay-port", strconv.Itoa(port))
+	server.click(serverContext, "setting-relay-action")
+	if server.relaySettings.server == nil {
+		t.Fatalf("start relay: %v", server.relaySettings.err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	key := server.relaySettings.key
+	peer, err := relay.NewPeer(address, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := peer.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(catalog)
+	if err != nil || len(catalog.Hosts) != 2 || bytes.Contains(payload, []byte("private-")) {
+		t.Fatalf("unexpected relay catalog: %s (%v)", payload, err)
+	}
+	if _, err := peer.Open(ctx, "unknown"); !errors.Is(err, relay.ErrHost) {
+		t.Fatalf("opening unknown host returned %v", err)
+	}
+	for _, index := range []int{0, 32} {
+		badKey, err := base64.RawURLEncoding.DecodeString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		badKey[index] ^= 1
+		peer, err := relay.NewPeer(address, base64.RawURLEncoding.EncodeToString(badKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peer.List(ctx); !errors.Is(err, relay.ErrKey) {
+			t.Fatalf("invalid key returned %v", err)
+		}
+	}
+
+	client.click(clientContext, "nav-relay")
+	client.input("relay-address", address)
+	client.input("relay-key", key)
+	client.click(clientContext, "relay-connect")
+	wait := func(condition func() bool, label string) {
+		t.Helper()
+		for !condition() {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("%s timed out", label)
+			case <-time.After(time.Millisecond):
+				frame()
+			}
+		}
+	}
+	wait(func() bool { return client.page == "hosts" && client.relayBrowser.visible }, "open relay catalog")
+	frame()
+	_, editHidden := attribute(clientContext, "detail-edit", "hidden")
+	_, addHidden := attribute(clientContext, "sidebar-add", "hidden")
+	if host := client.findRelayHost("relay/vnc"); host == nil || !editHidden || !addHidden {
+		t.Fatalf("expected a read-only relay catalog, edit hidden: %v, add hidden: %v", editHidden, addHidden)
+	}
+	if _, ok := client.root.FindByID("connect:vnc"); ok {
+		t.Fatal("local host leaked into the relay list")
+	}
+	for i := 0; i < 2; i++ {
+		frame()
+		row, _ := client.root.FindByID("connect:relay/vnc")
+		bounds, ok := row.Bounds()
+		if !ok {
+			t.Fatal("relay host does not have layout bounds")
+		}
+		x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+		state.PressMouse(input.MouseLeft, x, y)
+		frame()
+		state.ReleaseMouse(input.MouseLeft, x, y)
+		frame()
+		frame()
+		if i == 0 && (len(client.tabs) != 0 || client.libraryHost != "relay/vnc" || client.lastRowClick.id != "connect:relay/vnc") {
+			t.Fatalf("single click should select the relayed host, selection %q, row %q", client.libraryHost, client.lastRowClick.id)
+		}
+	}
+	if len(client.tabs) != 1 || client.selected != "relay/vnc" || client.client == nil || len(server.tabs) != 0 {
+		t.Fatalf("double click did not open a relay tab: page %q, tabs %d, selection %q, last row %+v", client.page, len(client.tabs), client.selected, client.lastRowClick)
+	}
+	if _, ok := client.root.FindByID("tab:relay/vnc"); !ok {
+		t.Fatal("relayed session is missing from the tab strip")
+	}
+	wait(func() bool {
+		return client.client.Status().Width == 2 && client.client.Status().State == rdpclient.StateConnected
+	}, "relayed VNC frame")
+	desktop := client.client.(*relayDesktop)
+	desktop.mu.Lock()
+	pixels := bytes.Clone(desktop.frame.Pix)
+	desktop.mu.Unlock()
+	if !bytes.Equal(pixels, []byte{255, 0, 0, 255, 0, 255, 0, 255}) {
+		t.Fatalf("unexpected relay framebuffer: %v", pixels)
+	}
+
+	client.client.SendText("a")
+	client.client.SendSequence([]rdpclient.Key{{Scancode: 0x1c}})
+	client.client.MouseButton(int(input.MouseRight), true, 1, 0)
+	client.client.MouseButton(int(input.MouseRight), false, 1, 0)
+	select {
+	case <-inputReceived:
+	case err := <-targetClosed:
+		t.Fatalf("VNC fixture failed: %v", err)
+	case <-ctx.Done():
+		t.Fatal("VNC fixture did not receive relayed input")
+	}
+	server.click(serverContext, "setting-relay-action")
+	select {
+	case err := <-targetClosed:
+		if !errors.Is(err, io.EOF) {
+			t.Fatalf("target closed with %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("stopping the relay did not close the target connection")
+	}
+	wait(func() bool { return client.client.Status().State == rdpclient.StateClosed }, "end relayed session")
+	if server.vault.Settings().Relay.Enabled {
+		t.Fatal("relay should stay disabled on restart")
+	}
+	if _, err := peer.List(ctx); !errors.Is(err, relay.ErrConnection) {
+		t.Fatalf("listing hosts after stopping the relay returned %v", err)
+	}
+	client.click(clientContext, "nav-home")
+	frame()
+	if _, ok := client.root.FindByID("connect:vnc"); !ok {
+		t.Fatal("local library could not be restored")
+	}
+}

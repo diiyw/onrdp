@@ -21,6 +21,13 @@ type sshEvent struct {
 	err         error
 	fingerprint string
 	challenge   *sshChallenge
+	paste       *sshClipboardSnapshot
+	expirePaste *sshClipboardSnapshot
+}
+
+type sshInput struct {
+	data      []byte
+	clipboard *sshClipboardReply
 }
 
 type sshTerminal struct {
@@ -33,6 +40,7 @@ type sshTerminal struct {
 	workers          sync.WaitGroup
 	wake             func()
 	offset           int
+	wheelRemainder   float32
 	selection        sshSelection
 	repaint          bool
 	fingerprint      string
@@ -42,6 +50,8 @@ type sshTerminal struct {
 	autoSubmit       bool // Only the authentication worker reads or writes this.
 	endpoint         string
 	screen           *image.RGBA
+	clipboard        sshClipboard
+	queueInput       func(sshInput)
 }
 
 func (m *Mod) renderSSHCredentials() {
@@ -52,6 +62,34 @@ func (m *Mod) renderSSHCredentials() {
 }
 
 func (m *Mod) connectSSH(h store.Host) {
+	keyDir, vault := m.sshHostKeyDir, m.vault
+	m.startSSHTerminal(h, func(ctx context.Context, s *sshTerminal, size image.Point, input <-chan []byte) error {
+		verify := sshclient.HostKeyVerifier(keyDir, func(_ string, fingerprint string) bool {
+			s.post(sshEvent{fingerprint: fingerprint})
+			select {
+			case accepted := <-s.trust:
+				return accepted
+			case <-ctx.Done():
+				return false
+			}
+		})
+		if err := h.Validate(); err != nil {
+			return err
+		}
+		cfg := sshclient.Config{
+			Endpoint: h.Endpoint(), User: h.User, Password: h.Password, KeyPath: h.SSHKeyPath,
+			Challenge: func(name, instruction string, prompts []string, echoes []bool) ([]string, error) {
+				return s.requestChallenge(ctx, name, instruction, prompts, echoes, vault.Settings().SSHOTPPrompts)
+			},
+		}
+		return sshclient.Run(ctx, cfg, verify, sshclient.Terminal{
+			Size: size, Resize: s.resize, Input: input, Output: s,
+			Ready: func() { s.post(sshEvent{state: rdpclient.StateConnected}) },
+		})
+	})
+}
+
+func (m *Mod) startSSHTerminal(h store.Host, run func(context.Context, *sshTerminal, image.Point, <-chan []byte) error) {
 	m.closeSSHCopyMenu()
 	if m.ssh != nil {
 		m.ssh.close()
@@ -65,14 +103,53 @@ func (m *Mod) connectSSH(h store.Host) {
 		authenticatorRef: h.SSHAuthenticator, autoFill: h.SSHAutoFill,
 		autoSubmit: h.SSHAutoSubmit,
 	}
-	s.SetScrollbackSize(1000)
+	s.SetScrollbackSize(m.vault.Settings().SSHScrollbackLines)
 	m.ssh = s
 	m.syncSSHStageBackground()
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	m.statusLine = m.statusText(m.status)
 	m.dirty = true
-	input := make(chan []byte, 64)
 	runCtx, stop := context.WithCancelCause(ctx)
+	queued := make(chan sshInput, 64)
+	s.queueInput = func(event sshInput) {
+		if runCtx.Err() != nil {
+			return
+		}
+		select {
+		case queued <- event:
+		default:
+			stop(i18n.NewError("SSH 输入缓冲区已满，连接已关闭"))
+		}
+	}
+	vault := m.vault
+	s.installClipboardHandlers(func() bool { return vault.Settings().Clipboard })
+	input := make(chan []byte)
+	s.workers.Go(func() {
+		// Keep each clipboard reply together and apply network backpressure
+		// here, while the UI and emulator continue accepting input.
+		send := func(data []byte) bool {
+			select {
+			case input <- data:
+				return true
+			case <-runCtx.Done():
+				return false
+			}
+		}
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case event := <-queued:
+				if event.clipboard != nil {
+					if !event.clipboard.send(send) {
+						return
+					}
+				} else if !send(event.data) {
+					return
+				}
+			}
+		}
+	})
 	s.workers.Go(func() {
 		// Always drain terminal replies, including while the server is stalled
 		// or has disconnected. The UI must be able to close the window.
@@ -82,43 +159,14 @@ func (m *Mod) connectSSH(h store.Host) {
 			if err != nil {
 				return
 			}
-			if runCtx.Err() != nil {
-				continue
-			}
-			select {
-			case input <- bytes.Clone(buf[:n]):
-			default:
-				stop(i18n.NewError("SSH 输入缓冲区已满，连接已关闭"))
+			if n > 0 {
+				s.queueInput(sshInput{data: bytes.Clone(buf[:n])})
 			}
 		}
 	})
-	keyDir := m.sshHostKeyDir
-	vault := m.vault
 	s.workers.Go(func() {
 		defer stop(nil)
-		verify := sshclient.HostKeyVerifier(keyDir, func(_ string, fingerprint string) bool {
-			s.post(sshEvent{fingerprint: fingerprint})
-			select {
-			case accepted := <-s.trust:
-				return accepted
-			case <-runCtx.Done():
-				return false
-			}
-		})
-		if err := h.Validate(); err != nil {
-			s.post(sshEvent{state: rdpclient.StateClosed, err: err})
-			return
-		}
-		cfg := sshclient.Config{
-			Endpoint: h.Endpoint(), User: h.User, Password: h.Password, KeyPath: h.SSHKeyPath,
-			Challenge: func(name, instruction string, prompts []string, echoes []bool) ([]string, error) {
-				return s.requestChallenge(runCtx, name, instruction, prompts, echoes, vault.Settings().SSHOTPPrompts)
-			},
-		}
-		err := sshclient.Run(runCtx, cfg, verify, sshclient.Terminal{
-			Size: size, Resize: s.resize, Input: input, Output: s,
-			Ready: func() { s.post(sshEvent{state: rdpclient.StateConnected}) },
-		})
+		err := run(runCtx, s, size, input)
 		if cause := context.Cause(runCtx); cause != nil {
 			err = cause
 		}
@@ -127,6 +175,7 @@ func (m *Mod) connectSSH(h store.Host) {
 }
 
 func (s *sshTerminal) close() {
+	s.clearClipboardPaste()
 	s.cancel()
 	// Close the pipe first so Read finishes before Emulator.Close changes
 	// the emulator's state. No network worker owns the screen.
@@ -167,11 +216,20 @@ func (tab *connectionTab) drainSSH() {
 			s.fingerprint = event.fingerprint
 		case event.challenge != nil:
 			s.challenge = event.challenge
+		case event.paste != nil:
+			if tab.status.State == rdpclient.StateConnected {
+				s.offerClipboardPaste(event.paste)
+			}
+		case event.expirePaste != nil:
+			if event.expirePaste == s.clipboard.offer {
+				s.clearClipboardPaste()
+			}
 		default:
 			tab.status = rdpclient.Snapshot{State: event.state, Error: event.err}
 			if event.state == rdpclient.StateClosed {
 				s.fingerprint = ""
 				s.challenge = nil
+				s.clearClipboardPaste()
 			}
 			s.repaint = true
 		}
@@ -180,6 +238,7 @@ func (tab *connectionTab) drainSSH() {
 
 func (m *Mod) updateSSH() {
 	s := m.ssh
+	s.syncScrollbackLimit(m.vault.Settings().SSHScrollbackLines)
 	m.drainSSH()
 	if s.fingerprint != "" && m.confirm == "" {
 		m.requestConfirm("ssh-trust", "信任此 SSH 主机？", "请向主机管理员核对 %s 的 SHA-256 指纹：%s", s.endpoint, s.fingerprint)
@@ -195,9 +254,6 @@ func (m *Mod) updateSSH() {
 	if m.status.State != rdpclient.StateConnected {
 		m.closeSSHCopyMenu()
 		return
-	}
-	if s.selection.anchor == s.selection.end {
-		m.closeSSHCopyMenu()
 	}
 	if bounds, ok := m.node("rdp-stage").Bounds(); ok && bounds.Width > 0 && bounds.Height > 0 {
 		width, height := int(bounds.Width)-2*sshPadding, int(bounds.Height)-2*sshPadding

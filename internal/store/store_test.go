@@ -141,8 +141,12 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if !settings.Reconnect || !settings.Clipboard || !settings.FitToWindow {
 		t.Fatalf("default settings = %+v", settings)
 	}
+	if settings.SSHScrollbackLines != MaxSSHScrollbackLines {
+		t.Fatalf("default SSH scrollback = %d, want %d", settings.SSHScrollbackLines, MaxSSHScrollbackLines)
+	}
 	settings.Language = "ja"
 	settings.Clipboard = false
+	settings.SSHScrollbackLines = 250
 	if err := vault.SaveSettings(settings); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}

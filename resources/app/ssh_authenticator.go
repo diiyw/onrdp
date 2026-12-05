@@ -15,11 +15,18 @@ import (
 
 func (m *Mod) renderSSHAuthenticator() {
 	bound := m.draft.SSHAuthenticator != ""
-	hasDraft := m.sshAuthenticatorDraft != nil || strings.TrimSpace(m.fields["ssh-authenticator"]) != ""
+	hasDraft := m.hasSSHAuthenticatorDraft()
 	m.hide("ssh-authenticator-saved", !bound || hasDraft)
 	m.hide("ssh-authenticator-pending", !hasDraft)
+	pending := m.tr("点击「保存」后应用验证器设置")
+	if source := m.sshAuthenticatorReuse; source.ref != "" && strings.TrimSpace(m.fields["ssh-authenticator"]) == "" {
+		pending = m.tr("已选择 %s 的验证器，保存后生效", source.label)
+	}
+	m.text("ssh-authenticator-pending", pending)
 	placeholder := "otpauth-migration://offline?data=…"
-	if bound {
+	if hasDraft {
+		placeholder = ""
+	} else if bound {
 		placeholder = m.tr("留空保留现有验证器")
 	}
 	m.node("field-ssh-authenticator").SetAttribute("placeholder", placeholder)
@@ -27,6 +34,11 @@ func (m *Mod) renderSSHAuthenticator() {
 	m.hide("ssh-authenticator-options", !bound && !hasDraft)
 	m.toggle("ssh-authenticator-autofill", m.draft.SSHAutoFill && (bound || hasDraft))
 	m.toggle("ssh-authenticator-autosubmit", m.draft.SSHAutoSubmit && (bound || hasDraft))
+}
+
+func (m *Mod) hasSSHAuthenticatorDraft() bool {
+	return m.sshAuthenticatorDraft != nil || m.sshAuthenticatorReuse.ref != "" ||
+		strings.TrimSpace(m.fields["ssh-authenticator"]) != ""
 }
 
 func (m *Mod) chooseSSHAuthenticatorImage(c *module.Context) {
@@ -62,6 +74,8 @@ func (m *Mod) importSSHAuthenticatorImage(c *module.Context, path string) {
 }
 
 func (m *Mod) clearSSHAuthenticatorDraft(c *module.Context) {
+	m.setSSHCredentialPicker("")
+	m.sshAuthenticatorReuse = sshAuthenticatorSource{}
 	if m.sshAuthenticatorDraft != nil {
 		clear(m.sshAuthenticatorDraft.Secret)
 		m.sshAuthenticatorDraft = nil
@@ -81,6 +95,13 @@ func (m *Mod) saveSSHHost(h store.Host) error {
 		}
 		defer clear(parsed.Secret)
 		token = &parsed
+	} else if ref := m.sshAuthenticatorReuse.ref; ref != "" {
+		saved, err := store.LoadSSHAuthenticator(ref)
+		if err != nil {
+			return err
+		}
+		defer clear(saved.Secret)
+		token = &saved
 	}
 	return m.vault.SaveHostWithSSHAuthenticator(h, token)
 }
@@ -105,8 +126,7 @@ func (m *Mod) clickSSHAuthenticator(c *module.Context, id string) {
 		m.draft.SSHAutoSubmit = false
 		m.clearSSHAuthenticatorDraft(c)
 	case "ssh-authenticator-autofill", "ssh-authenticator-autosubmit":
-		if m.draft.SSHAuthenticator != "" || m.sshAuthenticatorDraft != nil ||
-			strings.TrimSpace(m.fields["ssh-authenticator"]) != "" {
+		if m.draft.SSHAuthenticator != "" || m.hasSSHAuthenticatorDraft() {
 			if id == "ssh-authenticator-autosubmit" {
 				m.draft.SSHAutoSubmit = !m.draft.SSHAutoSubmit
 			} else {

@@ -31,10 +31,16 @@ type mouseTransition struct {
 	down   bool
 }
 
+type wheelTransition struct {
+	notches    int
+	horizontal bool
+}
+
 type recordingSessionInput struct {
 	recordingKeyboard
-	buttons      []mouseTransition
-	moves, wheel int
+	buttons []mouseTransition
+	moves   int
+	wheel   []wheelTransition
 }
 
 func (*recordingSessionInput) Status() rdpclient.Snapshot {
@@ -47,7 +53,9 @@ func (r *recordingSessionInput) MouseButton(button int, down bool, _, _ int) {
 
 func (r *recordingSessionInput) MouseMove(_, _ int) { r.moves++ }
 
-func (r *recordingSessionInput) Wheel(_, _, notches int, _ bool) { r.wheel += notches }
+func (r *recordingSessionInput) Wheel(_, _, notches int, horizontal bool) {
+	r.wheel = append(r.wheel, wheelTransition{notches, horizontal})
+}
 
 func (*recordingKeyboard) Status() rdpclient.Snapshot {
 	return rdpclient.Snapshot{State: rdpclient.StateConnected}
@@ -174,9 +182,11 @@ func TestRemoteInputStopsAtToolbarAndFrameEdges(t *testing.T) {
 	}
 	moveAndScroll := func() {
 		press(input.MouseLeft, scene.InputEventMove)
-		mod.pointer(module.Input{Event: scene.InputEvent{
-			Kind: scene.InputEventWheel, Device: input.PointerDeviceMouse, X: x, Y: y, WheelY: -1,
-		}})
+		for _, direction := range []float32{1, -1} {
+			mod.pointer(module.Input{Event: scene.InputEvent{
+				Kind: scene.InputEventWheel, Device: input.PointerDeviceMouse, X: x, Y: y, WheelY: direction,
+			}})
+		}
 	}
 	for _, target := range []struct {
 		name string
@@ -196,7 +206,7 @@ func TestRemoteInputStopsAtToolbarAndFrameEdges(t *testing.T) {
 			t.Fatal("desktop keyboard focus activated the local input method")
 		}
 		client.events, client.buttons = nil, nil
-		client.moves, client.wheel = 0, 0
+		client.moves, client.wheel = 0, nil
 		capture.Key(input.KeyLeftShift, true)
 		capture.Key(input.KeyNum2, true)
 		capture.Key(input.KeyNum2, false)
@@ -218,9 +228,9 @@ func TestRemoteInputStopsAtToolbarAndFrameEdges(t *testing.T) {
 		shift, two := rdpclient.Key{Scancode: 0x2a}, rdpclient.Key{Scancode: 0x03}
 		if !slices.Equal(client.events, []keyTransition{{key: shift, down: true}, {key: two, down: true}, {key: two}, {key: shift}, {key: key, down: true}, {key: key}}) ||
 			!slices.Equal(client.buttons, []mouseTransition{{0, true}, {1, true}, {0, false}, {1, false}}) ||
-			client.moves != 1 || client.wheel != 1 ||
+			client.moves != 1 || !slices.Equal(client.wheel, []wheelTransition{{1, false}, {-1, false}}) ||
 			c.Content().FocusedControl() == control {
-			t.Fatalf("%s: keys %v, mouse %v, moves %d, wheel %d, focus %v",
+			t.Fatalf("%s: keys %v, mouse %v, moves %d, wheel %v, focus %v",
 				target.name, client.events, client.buttons, client.moves, client.wheel, c.Content().FocusedControl())
 		}
 	}

@@ -12,6 +12,7 @@ type DesktopWindow struct {
 	OpenFullscreen   func(*DesktopWindow)
 	Activate         func()
 	RequestClose     func()
+	SetFrameVisible  func(bool)
 	FullscreenAction func() bool
 	OnClosed         func(error)
 	Session          bool
@@ -42,6 +43,7 @@ func (w *DesktopWindow) Close() {
 
 func (w *DesktopWindow) DidClose(err error) {
 	w.Activate, w.RequestClose, w.FullscreenAction = nil, nil, nil
+	w.SetFrameVisible = nil
 	if callback := w.OnClosed; callback != nil {
 		w.OnClosed = nil
 		callback(err)

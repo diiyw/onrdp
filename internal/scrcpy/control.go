@@ -92,18 +92,24 @@ func (s *Session) Key(code, mods uint32, down bool) {
 // CJK or emoji, so paste the whole commit (including any ASCII) in that case.
 func (s *Session) TypeText(text string) {
 	paste := strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
-	s.sendText(text, paste)
+	s.sendText(text, paste, paste)
 }
 
 func (s *Session) Paste(text string) {
 	if s.clipboard {
-		s.sendText(text, true)
+		s.sendText(text, true, true)
 	}
 }
 
-func (s *Session) sendText(text string, paste bool) {
+func (s *Session) SetClipboard(text string) {
+	if s.clipboard {
+		s.sendText(text, true, false)
+	}
+}
+
+func (s *Session) sendText(text string, clipboard, paste bool) {
 	header, limit := 5, 300
-	if paste {
+	if clipboard {
 		header, limit = 14, (1<<18)-14
 	}
 	for len(text) > 0 {
@@ -113,8 +119,11 @@ func (s *Session) sendText(text string, paste bool) {
 		}
 		packet := make([]byte, header+n)
 		packet[0] = 1
-		if paste {
-			packet[0], packet[9] = 9, 1
+		if clipboard {
+			packet[0] = 9
+			if paste {
+				packet[9] = 1
+			}
 		}
 		wire.PutUint32(packet[header-4:], uint32(n))
 		copy(packet[header:], text[:n])

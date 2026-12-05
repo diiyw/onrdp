@@ -5,6 +5,8 @@ import (
 
 	"github.com/onix-engine/onix/input"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/relay"
+	"onrdp/internal/store"
 )
 
 const androidBackKey = 4
@@ -15,6 +17,13 @@ var androidButtonCodes = map[string]uint32{
 }
 
 func (m *Mod) pressAndroidButton(name string) {
+	if m.relayHost != nil && m.relayHost.host.Protocol == store.Android && m.status.State == rdpclient.StateConnected {
+		if client, ok := m.client.(*relayDesktop); ok {
+			client.send(relay.Input{Kind: "android-button", Text: name})
+			m.focusInput = true
+		}
+		return
+	}
 	code, ok := androidButtonCodes[name]
 	if !ok || m.mirror == nil || m.mirror.run == nil || m.status.State != rdpclient.StateConnected {
 		return

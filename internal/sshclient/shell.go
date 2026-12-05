@@ -57,14 +57,7 @@ func authMethod(h Config) (ssh.AuthMethod, error) {
 		}
 		path = filepath.Join(dir, path[2:])
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, i18n.NewError("请选择有效的 SSH 私钥文件")
-	}
-	key, err := os.ReadFile(path)
+	key, err := readPrivateKey(path)
 	if err != nil {
 		return nil, err
 	}

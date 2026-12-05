@@ -46,6 +46,33 @@ func (s *sshTerminal) historyRows() int {
 	return s.ScrollbackLen()
 }
 
+func (s *sshTerminal) syncScrollbackLimit(lines int) {
+	history := s.Scrollback()
+	if lines == history.MaxLines() {
+		return
+	}
+	evicted := history.Len() - lines
+	if evicted > 0 {
+		// The emulator trims by reslicing, so release the discarded rows first.
+		clear(history.Lines()[:evicted])
+	}
+	s.SetScrollbackSize(lines)
+	if evicted > 0 && !s.IsAltScreen() {
+		s.shiftSelection(evicted)
+		s.offset = min(s.offset, history.Len())
+		s.repaint = true
+	}
+}
+
+func (s *sshTerminal) shiftSelection(evicted int) {
+	if min(s.selection.anchor.Y, s.selection.end.Y) < evicted {
+		s.clearSelection()
+		return
+	}
+	s.selection.anchor.Y -= evicted
+	s.selection.end.Y -= evicted
+}
+
 func (s *sshTerminal) screenCell(x, row, history int) *uv.Cell {
 	if row < history {
 		return s.ScrollbackCellAt(x, row)
@@ -66,9 +93,8 @@ func (s *sshTerminal) glyphStart(x, row, history int) int {
 
 func (s *sshTerminal) writeOutput(data []byte) {
 	s.repaint = true
-	if !s.selection.dragging && s.selection.anchor == s.selection.end {
+	if s.offset == 0 && !s.selection.dragging && s.selection.anchor == s.selection.end {
 		s.Emulator.Write(data)
-		s.offset = min(s.offset, s.historyRows())
 		return
 	}
 
@@ -83,30 +109,31 @@ func (s *sshTerminal) writeOutput(data []byte) {
 	}
 	s.Emulator.Write(data)
 	rows := s.historyRows()
+	if alternate != s.IsAltScreen() || rows < history {
+		s.clearSelection()
+		s.offset = 0
+		return
+	}
 	evicted := 0
 	if reference != nil {
 		position := min(row, rows-1)
 		for position >= 0 && s.ScrollbackCellAt(0, position) != reference {
 			position--
 		}
-		evicted = row - position
 		if position < 0 {
-			// The write replaced all known rows, so their shift is unknown.
+			// If the history filled with new rows, show the oldest retained row.
 			s.clearSelection()
-			s.offset = min(s.offset, rows)
+			if s.offset > 0 && rows == s.Scrollback().MaxLines() {
+				s.offset = rows
+			}
 			return
 		}
+		evicted = row - position
 	}
-	if alternate != s.IsAltScreen() || rows < history || min(s.selection.anchor.Y, s.selection.end.Y) < evicted {
-		s.clearSelection()
-	} else {
-		s.selection.anchor.Y -= evicted
-		s.selection.end.Y -= evicted
-		if s.offset > 0 || s.selection.dragging {
-			s.offset += rows - history + evicted
-		}
+	if s.offset > 0 || s.selection.dragging {
+		s.offset = min(s.offset+rows-history+evicted, rows)
 	}
-	s.offset = min(s.offset, rows)
+	s.shiftSelection(evicted)
 }
 
 func (s *sshTerminal) selectedText() string {

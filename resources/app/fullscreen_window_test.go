@@ -58,6 +58,17 @@ func TestFullscreenMovesLiveTabBetweenWindows(t *testing.T) {
 		t.Fatalf("fullscreen stage=%+v toolbar=%+v", stage, bar)
 	}
 	exerciseFullscreenToolbarDrag(t, cc, fullscreen, rt, world)
+	for i, icon := range []string{"back", "chevron", "back"} {
+		if i > 0 {
+			fullscreen.click(cc, "rdp-toolbar-toggle")
+		}
+		for _, suffix := range []string{"", "-dark"} {
+			id := "rdp-toolbar-toggle-icon" + suffix
+			if got, _ := attribute(cc, id, "src"); got != "icons/"+icon+suffix+".svg" {
+				t.Fatalf("fullscreen toolbar toggle icon %s = %q at step %d, want %s%s.svg", id, got, i, icon, suffix)
+			}
+		}
+	}
 	owner.click(c, "nav-home")
 	raised := false
 	child.Activate = func() { raised = true }

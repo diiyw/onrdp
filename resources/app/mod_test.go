@@ -190,6 +190,11 @@ func TestDesktopLayoutUsesSideNavigation(t *testing.T) {
 	if !ok || nav.X != 0 || nav.Y != 40 || nav.Width != 222 || nav.Height != 660 {
 		t.Fatalf("desktop navigation bounds = %+v, ok=%t", nav, ok)
 	}
+	search, searchOK := mod.node("search").Bounds()
+	add, addOK := mod.node("sidebar-add").Bounds()
+	if !searchOK || !addOK || search.X+search.Width > add.X || search.Y >= add.Y+add.Height || search.Y+search.Height <= add.Y {
+		t.Fatalf("search field and add button should share the sidebar header: search=%+v add=%+v", search, add)
+	}
 	page, ok := mod.node("hosts-page").Bounds()
 	if !ok || page.X != 222 || page.Y != 40 || page.Width != 802 || page.Height != 660 {
 		t.Fatalf("desktop content bounds = %+v, ok=%t", page, ok)
@@ -236,24 +241,131 @@ func TestLibraryGroupsTrackHostEdits(t *testing.T) {
 	if err := mod.vault.SaveHost(h); err != nil {
 		t.Fatal(err)
 	}
-	mod.click(c, "group:Work")
 	mod.renderLists()
-	mod.edit(c, "")
+	mod.click(c, "add-host")
 	if mod.fields["group"] != "Work" {
-		t.Fatal("new host did not inherit the selected group")
+		t.Fatal("new host did not inherit the selected host's group")
 	}
 	mod.click(c, "edit-cancel")
-	h.Group = "Lab"
-	if err := mod.vault.SaveHost(h); err != nil {
+	mod.click(c, "detail-edit")
+	mod.input("field-group", "Lab")
+	mod.click(c, "edit-save")
+	mod.renderLists()
+	if _, ok := mod.root.FindByID("group:Work"); ok {
+		t.Fatal("empty group survived the host move")
+	}
+	branch, _ := mod.root.FindByID("group-hosts:Lab")
+	if _, ok := branch.FindByID("connect:office"); !ok || mod.libraryHost != "office" {
+		t.Fatal("moved host is absent from the destination group or lost its selection")
+	}
+	mod.click(c, "detail-edit")
+	mod.input("field-group", "")
+	mod.click(c, "edit-save")
+	if saved, ok := mod.findHost(h.ID); !ok || saved.Group != "" {
+		t.Fatalf("clearing the group should save the host without a group: %+v", saved)
+	}
+}
+
+func TestHostEditorSelectsExistingGroup(t *testing.T) {
+	c, m, runtime, world := mountRuntimeWorldSize(t, fixtureWidth, fixtureHeight)
+	host := store.Host{ID: "office", Name: "Office", Group: "Work", Address: "localhost", Port: 3389, User: "user", Password: "test"}
+	if err := m.vault.SaveHost(host); err != nil {
 		t.Fatal(err)
 	}
+	const emptyGroup = "Lab:测试"
+	if err := m.vault.SaveGroup("", emptyGroup); err != nil {
+		t.Fatal(err)
+	}
+	m.renderLists()
+	state, frame := launcherFrames(t, runtime, world)
+	click := func(id string) {
+		t.Helper()
+		frame()
+		node, _ := m.root.FindByID(id)
+		bounds, ok := node.Bounds()
+		if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
+			t.Fatalf("%s has no visible bounds: %+v", id, bounds)
+		}
+		x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+		state.MoveMouse(x, y)
+		frame()
+		state.PressMouse(input.MouseLeft, x, y)
+		frame()
+		state.ReleaseMouse(input.MouseLeft, x, y)
+		frame()
+		frame()
+	}
+
+	click("detail-edit")
+	click("host-group-choose")
+	picker := m.node("host-group-picker")
+	if _, ok := picker.FindByID("host-group-option:"); ok {
+		t.Fatal("the group picker includes an ungrouped option")
+	}
+	if option, ok := picker.FindByID("host-group-option:Work"); !ok || !visible(option) {
+		menu, _ := picker.Bounds()
+		bounds, _ := option.Bounds()
+		t.Fatalf("group from a saved host is missing: open=%v, menu=%+v, found=%v, option=%+v", m.hostGroupPickerOpen, menu, ok, bounds)
+	}
+	state.PressKey(input.KeyEscape)
+	frame()
+	state.ReleaseKey(input.KeyEscape)
+	frame()
+	if visible(picker) || m.page != "edit" {
+		t.Fatal("Escape should close only the group picker")
+	}
+	click("host-group-choose")
+	click("host-group-option:" + emptyGroup)
+	field, ok := c.Content().HTMLControl(c.Content().Root(), "field-group")
+	if got := htmlui.ControlValue(world, field); !ok || got != emptyGroup || visible(picker) {
+		t.Fatalf("selected group should fill the input and close the picker: field=%q, draft=%q, open=%v, visible=%v", got, m.fields["group"], m.hostGroupPickerOpen, visible(picker))
+	}
+	if saved, _ := m.findHost(host.ID); saved.Group != host.Group {
+		t.Fatalf("selecting a group saved the draft early: %+v", saved)
+	}
+	click("edit-save")
+	if saved, _ := m.findHost(host.ID); saved.Group != emptyGroup {
+		t.Fatalf("saved host group = %q, want %q", saved.Group, emptyGroup)
+	}
+}
+
+func TestLibrarySearchRevealsMatchesInCollapsedGroups(t *testing.T) {
+	c, mod := mountFixture(t)
+	for _, h := range []store.Host{
+		{ID: "office", Name: "Office", Address: "office.test", Group: "Work"},
+		{ID: "desk", Name: "Desk", Address: "desk.test", Group: "Work"},
+		{ID: "home", Name: "Home", Address: "home.test"},
+	} {
+		h.Port, h.User, h.Password = 3389, "user", "test"
+		if err := mod.vault.SaveHost(h); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mod.renderLists()
-	if mod.groupFilter != "" {
-		t.Fatalf("removed group is still selected: %q", mod.groupFilter)
+	mod.click(c, "group:Work")
+	mod.renderLists()
+	assertRows := func(wantExpanded string, want ...string) {
+		t.Helper()
+		for _, id := range []string{"office", "desk", "home"} {
+			_, found := mod.root.FindByID("connect:" + id)
+			if found != slices.Contains(want, id) {
+				t.Fatalf("host %q presence = %t, want %v", id, found, want)
+			}
+		}
+		if expanded, _ := attribute(c, "group:Work", "aria-expanded"); expanded != wantExpanded {
+			t.Fatalf("group expanded = %q, want %q", expanded, wantExpanded)
+		}
 	}
-	if _, ok := mod.root.FindByID("group:Lab"); !ok {
-		t.Fatal("renamed group is absent from the sidebar")
-	}
+	assertRows("false", "home")
+	mod.input("search", " OFFICE.TEST ")
+	mod.renderLists()
+	assertRows("true", "office")
+	mod.input("search", "work")
+	mod.renderLists()
+	assertRows("true", "office", "desk")
+	mod.input("search", "")
+	mod.renderLists()
+	assertRows("false", "home")
 }
 
 // Saving a host through the UI must persist it and return to the host list.
@@ -427,7 +539,7 @@ func TestAppearanceSelectionSurvivesNavigation(t *testing.T) {
 	for _, theme := range []string{"light", "dark", "light"} {
 		mod.click(c, "nav-settings")
 		mod.click(c, "theme-"+theme)
-		mod.click(c, "nav-hosts")
+		mod.click(c, "nav-home")
 		root, err := c.Content().HTMLRoot(c.Content().Root())
 		if err != nil {
 			t.Fatal(err)
@@ -443,6 +555,43 @@ func TestAppearanceSelectionSurvivesNavigation(t *testing.T) {
 		if mod.vault.Settings().DarkTheme != (theme == "dark") {
 			t.Fatalf("saved theme differs from %q", theme)
 		}
+	}
+}
+
+func TestDisconnectConfirmationKeepsDarkHomepageBackground(t *testing.T) {
+	c, mod, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	mod.applyTheme(true)
+	tab := &connectionTab{selected: "desktop", client: rdpclient.New(nil), frame: &frameTexture{}}
+	mod.tabs = []*connectionTab{tab}
+	mod.activateTab(tab)
+	mod.click(c, "nav-home")
+	mod.click(c, "close:"+tab.selected)
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.SyncScopes()
+
+	var background, backdrop, card scene.UIStackIndex
+	for _, components := range world.Query3[scene.Sprite2D, scene.UIStackIndex, scene.Visibility]().All {
+		if !components.C.Get().Visible {
+			continue
+		}
+		sprite, stack := components.A.Ref(), components.B.Get()
+		fill := sprite.Shape.Fill
+		if sprite.Width == 1024 && sprite.Height == 700 {
+			switch {
+			case fill == graphics.ColorFromRGB(29, 29, 32):
+				background = stack
+			case fill.A > 0 && fill.A < 1:
+				backdrop = stack
+			}
+		}
+		if sprite.Width == 420 && fill == graphics.ColorFromRGB(37, 37, 40) {
+			card = stack
+		}
+	}
+	if background == 0 || backdrop <= background || card <= backdrop {
+		t.Fatalf("expected dark homepage, backdrop, and dialog in paint order, got stack indices %d, %d, %d", background, backdrop, card)
 	}
 }
 
@@ -860,6 +1009,17 @@ func TestRuntimeMessagesDriveThePage(t *testing.T) {
 	if mod.page != "settings" {
 		t.Fatalf("page after clicking settings = %q", mod.page)
 	}
+	click("nav-settings")
+	if mod.page != "hosts" {
+		t.Fatalf("page after clicking settings again = %q", mod.page)
+	}
+	if current, _ := attribute(context, "nav-settings", "aria-current"); current != "false" {
+		t.Fatalf("settings selection after closing = %q", current)
+	}
+	click("nav-settings")
+	if mod.page != "settings" {
+		t.Fatalf("page after reopening settings = %q", mod.page)
+	}
 	click("add-host")
 	if mod.page != "edit" {
 		t.Fatalf("page after clicking add = %q", mod.page)
@@ -959,22 +1119,8 @@ func TestTitlebarWindowControls(t *testing.T) {
 	}
 }
 
-func TestHostSelectionAndConnectionTabs(t *testing.T) {
-	launcher := &platform.DesktopWindow{}
-	host := &module.Host{RequestRender: func() {}}
-	unbind := launcher.Bind(host)
-	defer unbind()
-	context, mod, runtime, world := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
-	for _, id := range []string{"office", "workshop"} {
-		group := ""
-		if id == "office" {
-			group = "Work:办公室"
-		}
-		if err := mod.vault.SaveHost(store.Host{ID: id, Name: id, Group: group, Address: "localhost", Port: 3389, User: "alice", Password: "test-password"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mod.renderLists()
+func launcherFrames(t *testing.T, runtime *module.Runtime, world *ecs.World) (*input.State, func()) {
+	t.Helper()
 	state, _ := world.GetResource[*input.State]()
 	var pointerEvents ecs.MessageReader[scene.InputEvent]
 	var htmlEvents ecs.MessageReader[htmlui.Event]
@@ -1005,6 +1151,26 @@ func TestHostSelectionAndConnectionTabs(t *testing.T) {
 		state.EndFrame()
 		world.AdvanceMessages()
 	}
+	return state, frame
+}
+
+func TestHostSelectionAndConnectionTabs(t *testing.T) {
+	launcher := &platform.DesktopWindow{}
+	host := &module.Host{RequestRender: func() {}}
+	unbind := launcher.Bind(host)
+	defer unbind()
+	context, mod, runtime, world := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
+	for _, id := range []string{"office", "workshop"} {
+		group := ""
+		if id == "office" {
+			group = "Work:办公室"
+		}
+		if err := mod.vault.SaveHost(store.Host{ID: id, Name: id, Group: group, Address: "localhost", Port: 3389, User: "alice", Password: "test-password"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mod.renderLists()
+	state, frame := launcherFrames(t, runtime, world)
 	click := func(id string) {
 		t.Helper()
 		frame()
@@ -1021,7 +1187,53 @@ func TestHostSelectionAndConnectionTabs(t *testing.T) {
 		frame()
 	}
 
+	const group = "Work:办公室"
+	countBounds := func() htmlui.Rect {
+		t.Helper()
+		branch, _ := mod.root.FindByID("group-branch:" + group)
+		count, _ := branch.FindByID("group-count")
+		bounds, ok := count.Bounds()
+		if !ok || bounds.Width <= 0 {
+			t.Fatal("group count has no visible bounds")
+		}
+		return bounds
+	}
+	assertCurrent := func(id string, want bool) {
+		t.Helper()
+		value, _ := attribute(context, id, "aria-current")
+		if (value == "true") != want {
+			t.Fatalf("%s aria-current = %q, want current = %t", id, value, want)
+		}
+	}
+	click("connect:workshop")
+	toggle, _ := mod.root.FindByID("group:" + group)
+	bounds, _ := toggle.Bounds()
+	x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+	state.MoveMouse(x, y)
+	frame()
+	frame()
+	beforeClick := countBounds()
+	state.PressMouse(input.MouseLeft, x, y)
+	frame()
+	state.ReleaseMouse(input.MouseLeft, x, y)
+	frame()
+	frame()
+	if err := context.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if firstLayout := countBounds(); firstLayout != beforeClick {
+		t.Fatalf("group count shifted during the click: before=%+v, after=%+v", beforeClick, firstLayout)
+	}
+	if _, ok := mod.root.FindByID("connect:office"); ok {
+		t.Fatal("clicking the group did not collapse its hosts")
+	}
+	assertCurrent("group:"+group, true)
+	assertCurrent("connect:workshop", false)
+	click("group:" + group)
+	assertCurrent("group:"+group, true)
 	click("connect:office")
+	assertCurrent("group:"+group, false)
+	assertCurrent("connect:office", true)
 	click("connect:workshop")
 	if len(mod.tabs) != 0 || mod.libraryHost != "workshop" {
 		t.Fatal("single click should select the second host without opening a connection")
@@ -1094,15 +1306,182 @@ func TestHostSelectionAndConnectionTabs(t *testing.T) {
 		mod.renderLists()
 		checkBadge("workshop", rename.initial, firstColor)
 	}
+	second.status.State = rdpclient.StateConnected
+	second.client.Close()
 	click("close:office")
-	click("confirm-ok")
-	if len(mod.tabs) != 1 || mod.connectionTab != first {
-		t.Fatal("closing a background tab disturbed the active connection")
+	if mod.confirm != "" || len(mod.tabs) != 1 || mod.connectionTab != first {
+		t.Fatal("a disconnected background tab should close immediately without disturbing the active tab")
 	}
+	first.client.Close()
 	click("close:workshop")
-	click("confirm-ok")
-	if mod.page != "hosts" || len(mod.tabs) != 0 {
-		t.Fatal("closing the last tab should return to host details")
+	if mod.confirm != "" || mod.page != "hosts" || len(mod.tabs) != 0 {
+		t.Fatal("closing the last disconnected tab should immediately return to host details")
+	}
+}
+
+func TestSidebarGroupEditingAndDragging(t *testing.T) {
+	c, m, runtime, world := mountRuntimeWorldSize(t, fixtureWidth, fixtureHeight)
+	phone := store.Host{ID: "phone", Name: "Phone", Protocol: store.Android, Address: "phone-serial"}
+	if err := m.vault.SaveHost(phone); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.vault.SaveGroup("", "Lab"); err != nil {
+		t.Fatal(err)
+	}
+	m.renderLists()
+	state, frame := launcherFrames(t, runtime, world)
+	center := func(id string) (float64, float64) {
+		t.Helper()
+		frame()
+		node, _ := m.root.FindByID(id)
+		bounds, ok := node.Bounds()
+		if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
+			t.Fatalf("%s has no visible bounds: %+v", id, bounds)
+		}
+		return float64(bounds.X + bounds.Width/2), float64(bounds.Y + bounds.Height/2)
+	}
+	click := func(id string) {
+		t.Helper()
+		x, y := center(id)
+		state.MoveMouse(x, y)
+		frame()
+		state.PressMouse(input.MouseLeft, x, y)
+		frame()
+		state.ReleaseMouse(input.MouseLeft, x, y)
+		frame()
+		frame()
+	}
+	assertGroup := func(name string) {
+		t.Helper()
+		got, ok := m.findHost(phone.ID)
+		want := phone
+		want.Group = name
+		if !ok || got != want {
+			t.Fatalf("host after group change = %+v, want %+v", got, want)
+		}
+	}
+	assertCursor := func(step string, want input.Cursor) {
+		t.Helper()
+		if err := ui.SyncSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		scene.SyncPointerCursor2D(world)
+		if got := state.Cursor(); got != want {
+			t.Errorf("cursor %s = %v, want %v", step, got, want)
+		}
+	}
+	drag := func(destination, highlight string) {
+		t.Helper()
+		preview := m.node("host-drag-preview")
+		x, y := center("connect:phone")
+		state.MoveMouse(x, y)
+		frame()
+		assertCursor("over host", input.CursorDefault)
+		state.PressMouse(input.MouseLeft, x, y)
+		frame()
+		assertCursor("after press", input.CursorDefault)
+		if visible(preview) {
+			t.Fatal("pressing a host showed the drag preview before movement")
+		}
+		state.MoveMouse(x, y-9)
+		frame()
+		assertCursor("when drag starts", input.CursorGrabbing)
+		previewX, previewY := center("host-drag-preview")
+		if icon, _ := attribute(c, "host-drag-device", "src"); icon != "icons/device-mobile.svg" {
+			t.Fatalf("Android host drag preview icon = %q", icon)
+		}
+		const dx, dy = 120, 16
+		state.MoveMouse(x+dx, y-9+dy)
+		frame()
+		if nextX, nextY := center("host-drag-preview"); nextX-previewX != dx || nextY-previewY != dy {
+			t.Fatalf("drag preview moved by (%v, %v), want (%v, %v)", nextX-previewX, nextY-previewY, dx, dy)
+		}
+		dropX, dropY := center(destination)
+		state.MoveMouse(dropX, dropY)
+		frame()
+		assertCursor("over drop target", input.CursorGrabbing)
+		if value, ok := attribute(c, highlight, "data-drop-target"); !ok || value != "true" {
+			t.Fatalf("%s did not highlight during drag", highlight)
+		}
+		state.ReleaseMouse(input.MouseLeft, dropX, dropY)
+		frame()
+		frame()
+		assertCursor("after release", input.CursorDefault)
+		if visible(preview) {
+			t.Fatal("drag preview was still visible after release")
+		}
+	}
+
+	click("sidebar-add")
+	click("add-host")
+	if m.page != "edit" {
+		t.Fatal("add-host menu entry did not open the host form")
+	}
+	click("edit-cancel")
+	click("sidebar-add")
+	click("add-group")
+	center("group-name-input")
+	state.CommitText("Office")
+	state.PushTextCommand(input.TextCommandEnter)
+	frame()
+	frame()
+	center("group:Office")
+	if got := m.vault.Snapshot().Groups; !slices.Equal(got, []string{"Lab", "Office"}) {
+		t.Fatalf("groups after creating an empty group = %v", got)
+	}
+
+	click("group:Office")
+	drag("group:Office", "group-branch:Office")
+	assertGroup("Office")
+	state.MoveMouse(center("search"))
+	frame()
+	frame()
+	branch, _ := m.root.FindByID("group-branch:Office")
+	header, _ := branch.FindByID("group-header")
+	toggle, _ := header.FindByID("group:Office")
+	count, _ := header.FindByID("group-count")
+	row, _ := header.Bounds()
+	idleCount, _ := count.Bounds()
+	if toggleBounds, _ := toggle.Bounds(); row.Width <= 0 || toggleBounds != row {
+		t.Fatalf("folder toggle bounds = %+v, want the full row %+v", toggleBounds, row)
+	}
+	state.MoveMouse(center("group:Office"))
+	frame()
+	frame()
+	renamer, _ := header.FindByID("rename-group:Office")
+	pencil, _ := renamer.Bounds()
+	hoverCount, _ := count.Bounds()
+	if hoveredRow, _ := header.Bounds(); hoveredRow != row || pencil.Width <= 0 || pencil.X+pencil.Width > row.X+row.Width {
+		t.Fatalf("folder row changed width or edit button fell outside it: idle=%+v, hovered=%+v, edit=%+v", row, hoveredRow, pencil)
+	}
+	if hoverCount.Width <= 0 || hoverCount.X+hoverCount.Width > pencil.X || idleCount.X <= hoverCount.X {
+		t.Fatalf("host count did not clear the visible edit button: idle=%+v, hovered=%+v, edit=%+v", idleCount, hoverCount, pencil)
+	}
+	click("rename-group:Office")
+	center("group-name-input")
+	state.CommitText(" 2")
+	frame()
+	click("group-save")
+	assertGroup("Office 2")
+	drag("group:Lab", "group-branch:Lab")
+	assertGroup("Lab")
+	drag("ungroup-drop", "ungroup-drop")
+	assertGroup("")
+	if len(m.tabs) != 0 || m.libraryHost != phone.ID {
+		t.Fatal("dragging should select the moved host without opening a tab")
+	}
+	dir, key, err := platform.Storage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(dir, key)
+	clear(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book := reopened.Snapshot()
+	if !slices.Equal(book.Groups, []string{"Lab", "Office 2"}) || !slices.Equal(book.Hosts, []store.Host{phone}) {
+		t.Fatalf("reopened address book did not retain the renamed empty group and ungrouped host: %+v", book)
 	}
 }
 
