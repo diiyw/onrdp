@@ -69,9 +69,14 @@ func setThemedIcon(root module.HTMLNode, id, name string) {
 
 func (m *Mod) renderToolbar() {
 	showExitApp := m.mirror != nil && m.mirror.display != 0 && m.status.State == rdpclient.StateConnected
-	label, icon := "收起工具条", "back"
+	label := "收起工具条"
 	if m.toolbar.collapsed {
-		label, icon = "展开工具条", "chevron"
+		label = "展开工具条"
+	}
+	icon := "chevron"
+	// Collapsing points right in the title bar and left in fullscreen.
+	if m.fullscreen != m.toolbar.collapsed {
+		icon = "back"
 	}
 	// Explicit width keeps the native flex layout from shrinking nested icon buttons to zero.
 	count := 1

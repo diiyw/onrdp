@@ -14,7 +14,7 @@
       <stop offset="1" stop-color="#8EF0E4"/>
     </linearGradient>
   </defs>
-  <rect width="256" height="256" fill="url(#tile)"/>
+  <rect width="256" height="256" rx="56" fill="url(#tile)"/>
   <rect x="45" y="60" width="132" height="96" rx="25" fill="url(#remote-screen)"/>
   <rect x="57" y="72" width="108" height="72" rx="13" fill="#234AAE"/>
   <rect x="91" y="112" width="120" height="84" rx="19" fill="#142B85" fill-opacity="0.65"/>

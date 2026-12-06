@@ -2020,6 +2020,7 @@ func (m *Mod) setFullscreen(fullscreen bool) {
 		icon = "window"
 	}
 	setThemedIcon(m.node("rdp-fullscreen"), "rdp-fullscreen-icon", "toolbar-"+icon)
+	m.renderToolbar()
 	m.syncResolution()
 	m.dirty = true
 }

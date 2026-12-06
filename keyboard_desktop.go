@@ -3,6 +3,7 @@
 package main
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/onix-engine/onix/input"
@@ -43,11 +44,47 @@ func (d *desktopKeyboards) handler(k *keyboardCapture) func(*input.Dispatch) {
 			// Pointer and window focus can change before the next frame.
 			d.update()
 			if d.active == k {
-				k.session.Key(dispatch.Event.Key, dispatch.Event.Kind == input.EventKeyDown)
+				key := desktopSessionKey(runtime.GOOS, dispatch.Event.Key)
+				k.session.Key(key, dispatch.Event.Kind == input.EventKeyDown)
 				dispatch.Consume()
 			}
 		}
 	}
+}
+
+// Onix's Windows backend passes these virtual-key codes through unchanged.
+// Normalize them before the session looks up the remote scancode.
+func desktopSessionKey(goos string, key input.KeyCode) input.KeyCode {
+	if goos != "windows" {
+		return key
+	}
+	if key >= 0x60 && key <= 0x69 { // VK_NUMPAD0 through VK_NUMPAD9
+		return input.KeyKP0 + (key - 0x60)
+	}
+	if normalized, ok := windowsSessionKeys[key]; ok {
+		return normalized
+	}
+	return key
+}
+
+// OEM punctuation follows the Windows US ANSI virtual-key assignments.
+var windowsSessionKeys = map[input.KeyCode]input.KeyCode{
+	0x6a: input.KeyKPMultiply,   // VK_MULTIPLY
+	0x6b: input.KeyKPAdd,        // VK_ADD
+	0x6d: input.KeyKPSubtract,   // VK_SUBTRACT
+	0x6e: input.KeyKPDecimal,    // VK_DECIMAL
+	0x6f: input.KeyKPDivide,     // VK_DIVIDE
+	0xba: input.KeySemicolon,    // VK_OEM_1
+	0xbb: input.KeyEqual,        // VK_OEM_PLUS
+	0xbc: input.KeyComma,        // VK_OEM_COMMA
+	0xbd: input.KeyMinus,        // VK_OEM_MINUS
+	0xbe: input.KeyPeriod,       // VK_OEM_PERIOD
+	0xbf: input.KeySlash,        // VK_OEM_2
+	0xc0: input.KeyGraveAccent,  // VK_OEM_3
+	0xdb: input.KeyLeftBracket,  // VK_OEM_4
+	0xdc: input.KeyBackslash,    // VK_OEM_5
+	0xdd: input.KeyRightBracket, // VK_OEM_6
+	0xde: input.KeyApostrophe,   // VK_OEM_7
 }
 
 func (d *desktopKeyboards) stop() {

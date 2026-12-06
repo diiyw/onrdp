@@ -14,6 +14,15 @@ import (
 )
 
 func TestFullscreenMovesLiveTabBetweenWindows(t *testing.T) {
+	checkToggleIcon := func(c *module.Context, icon string) {
+		t.Helper()
+		for _, suffix := range []string{"", "-dark"} {
+			id := "rdp-toolbar-toggle-icon" + suffix
+			if got, _ := attribute(c, id, "src"); got != "icons/"+icon+suffix+".svg" {
+				t.Fatalf("toolbar toggle icon %s = %q, want %s%s.svg", id, got, icon, suffix)
+			}
+		}
+	}
 	var child *platform.DesktopWindow
 	launcher := &platform.DesktopWindow{OpenFullscreen: func(w *platform.DesktopWindow) { child = w }}
 	captured := true
@@ -30,6 +39,7 @@ func TestFullscreenMovesLiveTabBetweenWindows(t *testing.T) {
 	tab := &connectionTab{selected: "active", client: client, frame: &frameTexture{tabID: "active"}}
 	owner.tabs = []*connectionTab{other, tab}
 	owner.activateTab(tab)
+	checkToggleIcon(c, "chevron")
 	pixels := []byte{200, 40, 10, 255}
 	tab.frame.Apply([]rdpclient.Region{{Width: 1, Height: 1, Pixels: pixels}}, 1, 1, 1)
 	windowed := tab.frame.texture
@@ -57,18 +67,12 @@ func TestFullscreenMovesLiveTabBetweenWindows(t *testing.T) {
 		!fullscreen.overLocalUI(bar.X+1, bar.Y+1) || fullscreen.overLocalUI(200, 20) {
 		t.Fatalf("fullscreen stage=%+v toolbar=%+v", stage, bar)
 	}
+	checkToggleIcon(cc, "back")
+	fullscreen.click(cc, "rdp-toolbar-toggle")
+	checkToggleIcon(cc, "chevron")
+	fullscreen.click(cc, "rdp-toolbar-toggle")
+	checkToggleIcon(cc, "back")
 	exerciseFullscreenToolbarDrag(t, cc, fullscreen, rt, world)
-	for i, icon := range []string{"back", "chevron", "back"} {
-		if i > 0 {
-			fullscreen.click(cc, "rdp-toolbar-toggle")
-		}
-		for _, suffix := range []string{"", "-dark"} {
-			id := "rdp-toolbar-toggle-icon" + suffix
-			if got, _ := attribute(cc, id, "src"); got != "icons/"+icon+suffix+".svg" {
-				t.Fatalf("fullscreen toolbar toggle icon %s = %q at step %d, want %s%s.svg", id, got, i, icon, suffix)
-			}
-		}
-	}
 	owner.click(c, "nav-home")
 	raised := false
 	child.Activate = func() { raised = true }
@@ -94,6 +98,11 @@ func TestFullscreenMovesLiveTabBetweenWindows(t *testing.T) {
 		owner.tabs[1] != tab || tab.frame.texture == nil || tab.frame.texture == texture || !bytes.Equal(tab.frame.buffer, pixels) {
 		t.Fatal("returning should restore the same connection, tab position and framebuffer")
 	}
+	checkToggleIcon(c, "chevron")
+	owner.click(c, "rdp-toolbar-toggle")
+	checkToggleIcon(c, "back")
+	owner.click(c, "rdp-toolbar-toggle")
+	checkToggleIcon(c, "chevron")
 
 	owner.click(c, "rdp-fullscreen")
 	child.DidClose(errors.New("test window creation failure"))
