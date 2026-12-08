@@ -7,7 +7,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
@@ -19,6 +21,7 @@ type sshEvent struct {
 	data        []byte
 	state       rdpclient.State
 	err         error
+	runCommand  sshclient.CommandRunner
 	fingerprint string
 	challenge   *sshChallenge
 	paste       *sshClipboardSnapshot
@@ -41,8 +44,13 @@ type sshTerminal struct {
 	wake             func()
 	offset           int
 	wheelRemainder   float32
+	mouseModes       map[ansi.Mode]struct{}
+	mouseWheel       float32
 	selection        sshSelection
 	repaint          bool
+	cursorBlinkAt    time.Time
+	cursorBlinkPos   image.Point
+	cursorBlinkOff   bool
 	fingerprint      string
 	challenge        *sshChallenge
 	authenticatorRef string
@@ -52,6 +60,7 @@ type sshTerminal struct {
 	screen           *image.RGBA
 	clipboard        sshClipboard
 	queueInput       func(sshInput)
+	runCommand       sshclient.CommandRunner
 }
 
 func (m *Mod) renderSSHCredentials() {
@@ -84,7 +93,9 @@ func (m *Mod) connectSSH(h store.Host) {
 		}
 		return sshclient.Run(ctx, cfg, verify, sshclient.Terminal{
 			Size: size, Resize: s.resize, Input: input, Output: s,
-			Ready: func() { s.post(sshEvent{state: rdpclient.StateConnected}) },
+			Ready: func(run sshclient.CommandRunner) {
+				s.post(sshEvent{state: rdpclient.StateConnected, runCommand: run})
+			},
 		})
 	})
 }
@@ -122,6 +133,29 @@ func (m *Mod) startSSHTerminal(h store.Host, run func(context.Context, *sshTermi
 		}
 	}
 	vault := m.vault
+	s.mouseModes = make(map[ansi.Mode]struct{})
+	s.SetCallbacks(vt.Callbacks{
+		EnableMode: func(mode ansi.Mode) {
+			if mode == sshPasteMode {
+				s.clipboard.enabled = true
+			}
+			switch mode {
+			case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+				s.mouseModes[mode] = struct{}{}
+			}
+		},
+		DisableMode: func(mode ansi.Mode) {
+			if mode == sshPasteMode {
+				s.resetClipboardMode()
+			}
+			if _, tracked := s.mouseModes[mode]; tracked {
+				delete(s.mouseModes, mode)
+				if len(s.mouseModes) == 0 {
+					s.mouseWheel = 0
+				}
+			}
+		},
+	})
 	s.installClipboardHandlers(func() bool { return vault.Settings().Clipboard })
 	input := make(chan []byte)
 	s.workers.Go(func() {
@@ -226,6 +260,7 @@ func (tab *connectionTab) drainSSH() {
 			}
 		default:
 			tab.status = rdpclient.Snapshot{State: event.state, Error: event.err}
+			s.runCommand = event.runCommand
 			if event.state == rdpclient.StateClosed {
 				s.fingerprint = ""
 				s.challenge = nil
@@ -269,6 +304,9 @@ func (m *Mod) updateSSH() {
 			s.resize <- size
 			s.repaint = true
 		}
+	}
+	if deadline := s.updateCursorBlink(time.Now()); !deadline.IsZero() && m.host != nil && m.host.WakeAt != nil {
+		m.host.WakeAt(deadline)
 	}
 	if s.repaint {
 		s.repaint = false

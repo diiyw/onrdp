@@ -81,19 +81,21 @@ import "C"
 import (
 	"math"
 
+	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
 
-func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, release func()) {
+func observeWindow(app *onix.App, _ *window.Context, w *platform.DesktopWindow) (poll, release func(), err error) {
+	ctx := app.Context
 	id := ctx.NativeX11Window()
 	if id == 0 {
 		ctx.SetRoundedCorners(!w.IsSession())
-		return func() {}, func() {}
+		return func() {}, func() {}, nil
 	}
 	var tracker C.ShapeTracker
 	if C.watchShape(&tracker, C.Window(id)) == 0 {
-		return func() {}, func() {}
+		return func() {}, func() {}, nil
 	}
 	w.Activate = func() { C.activateX11(&tracker) }
 	if w.IsSession() {
@@ -106,7 +108,7 @@ func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, rel
 				}
 				entered = full
 			}
-		}, func() { C.XCloseDisplay(tracker.display) }
+		}, func() { C.XCloseDisplay(tracker.display) }, nil
 	}
 	ctx.SetBorderVisible(false)
 	applyWindowShape(&tracker)
@@ -114,7 +116,7 @@ func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, rel
 		if C.shapeChanged(&tracker) != 0 {
 			applyWindowShape(&tracker)
 		}
-	}, func() { C.XCloseDisplay(tracker.display) }
+	}, func() { C.XCloseDisplay(tracker.display) }, nil
 }
 
 func applyWindowShape(t *C.ShapeTracker) {

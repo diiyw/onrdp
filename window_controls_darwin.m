@@ -2,6 +2,17 @@
 
 #import <AppKit/AppKit.h>
 
+static void wakeWindowLoop(void) {
+    NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                       location:NSZeroPoint modifierFlags:0 timestamp:0
+                                   windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+    [NSApp postEvent:event atStart:NO];
+}
+
+int onrdpMacWindowVisible(uintptr_t handle) {
+    return (((NSWindow *)handle).occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
 @interface OnRDPWindowControls : NSObject
 @property(nonatomic) BOOL zoomRequested;
 @property(nonatomic) BOOL fullscreenExited;
@@ -13,16 +24,23 @@
 - (void)windowDidExitFullScreen:(NSNotification *)notification {
     self.fullscreenExited = YES;
     // Wake Onix so it can close the window between frames, even when idle.
-    NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                       location:NSZeroPoint modifierFlags:0 timestamp:0
-                                   windowNumber:0 context:nil subtype:0 data1:0 data2:0];
-    [NSApp postEvent:event atStart:NO];
+    wakeWindowLoop();
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification {
+    // Onix requests a redraw for this window. Wake its shared AppKit wait
+    // even when the window becoming visible is a separate fullscreen session.
+    if (onrdpMacWindowVisible((uintptr_t)notification.object)) wakeWindowLoop();
 }
 @end
 
 uintptr_t onrdpWatchMacWindow(uintptr_t handle, int session) {
     NSWindow *window = (NSWindow *)handle;
     OnRDPWindowControls *controls = [[OnRDPWindowControls alloc] init];
+    [NSNotificationCenter.defaultCenter addObserver:controls
+                                           selector:@selector(windowDidChangeOcclusionState:)
+                                               name:NSWindowDidChangeOcclusionStateNotification
+                                             object:window];
     if (session) {
         // AppKit can restore the window after its fullscreen style bit is cleared.
         [NSNotificationCenter.defaultCenter addObserver:controls

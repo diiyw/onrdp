@@ -177,6 +177,8 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 "-s 10.0.0.1:5555 shell cmd activity stack remove 81")
     if [ -e "$MIRROR_TEST_EXIT.reject" ]; then echo 'remove denied'; exit 1; fi
     touch "$MIRROR_TEST_EXIT" ;;
+"-s 10.0.0.1:5555 shell cmd activity stack remove 77")
+    touch "$MIRROR_TEST_EXIT.other" ;;
 *'dumpsys input'*)
     if [ -e "$MIRROR_TEST_OPEN.moved" ] && [ ! -e "$MIRROR_TEST_EXIT" ]; then
         echo '  FocusedDisplayId: 15'
@@ -401,14 +403,77 @@ esac
 			}
 		}
 	}
-	m.click(c, "display:15") // Pin the app, then close it from its title bar.
+	m.click(c, "display:15")
+	_, runWindowFrame := launcherFrames(t, childRuntime, world)
+	windowFrame := func() {
+		t.Helper()
+		runWindowFrame()
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clickButton := func(id string) {
+		t.Helper()
+		windowFrame()
+		node, _ := m.root.FindByID(id)
+		bounds, ok := node.Bounds()
+		if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
+			t.Fatalf("%s has no visible bounds", id)
+		}
+		x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+		state.PressMouse(input.MouseLeft, x, y)
+		windowFrame()
+		if m.pressed != [3]bool{} {
+			t.Fatalf("clicking %s forwarded a press to Android", id)
+		}
+		state.ReleaseMouse(input.MouseLeft, x, y)
+		windowFrame()
+		windowFrame()
+	}
+	clickButton("screens-toggle")
+	screensButton, _ := m.node("screens-toggle").Bounds()
+	screensPopup, _ := m.node("tool-panels").Bounds()
+	shell, _ := m.node("shell").Bounds()
+	if wantX := min(screensButton.X+screensButton.Width/2, shell.X+shell.Width-screensPopup.Width); screensPopup.X != wantX ||
+		screensPopup.Y != screensButton.Y+screensButton.Height/2 {
+		t.Fatalf("display picker = %+v, want it anchored to the center click on %+v", screensPopup, screensButton)
+	}
+	clickButton("screens-refresh")
+	if !visible(m.node("screens-panel")) {
+		t.Fatal("clicking inside should keep the display picker open")
+	}
+	clickButton("rdp-frame")
+	if expanded, _ := attribute(c, "screens-toggle", "aria-expanded"); expanded != "false" || visible(m.node("screens-panel")) {
+		t.Fatal("clicking the mirrored frame should dismiss the display picker")
+	}
+	closeID := "close:" + h.ID
+	menuVisible := func() bool { return visible(m.node("tab-close-menu")) }
+	clickButton(closeID)
+	if !menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
+		t.Fatal("closing an app display should open the menu before taking any action")
+	}
+	button, _ := m.node(closeID).Bounds()
+	menu, _ := m.node("tab-close-menu").Bounds()
+	if menu.X != button.X+button.Width/2 || menu.Y != button.Y+button.Height/2 {
+		t.Fatalf("tab close menu = %+v, want the center click on %+v", menu, button)
+	}
+	state.PressKey(input.KeyEscape)
+	windowFrame()
+	state.ReleaseKey(input.KeyEscape)
+	windowFrame()
+	if menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
+		t.Fatal("Escape should dismiss the menu and keep the app and tab open")
+	}
+	clickButton(closeID)
+	clickButton("tab-close-dismiss")
+	if menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
+		t.Fatal("clicking outside should dismiss the menu and keep the app and tab open")
+	}
 	if err := os.WriteFile(exited+".reject", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	m.click(c, "android-exit-app")
-	if m.mirror.exitResult == nil {
-		t.Fatal("close app button did not request task removal")
-	}
+	clickButton(closeID)
+	clickButton("tab-exit-app")
 	wait(func() bool { return m.mirror.exitResult == nil }, m.syncMirror)
 	if err := c.Content().SyncHTML(); err != nil {
 		t.Fatal(err)
@@ -419,7 +484,8 @@ esac
 	if err := os.Remove(exited + ".reject"); err != nil {
 		t.Fatal(err)
 	}
-	m.click(c, "android-exit-app")
+	m.click(c, closeID)
+	m.click(c, "tab-exit-app")
 	pending := m.mirror.exitResult
 	if pending == nil || !m.closeAndroidAppScreen() || m.mirror.exitResult != pending {
 		t.Fatal("repeated close did not wait for the pending task removal")
@@ -446,6 +512,11 @@ esac
 	if m.mirror.pinned || m.closeAndroidAppScreen() {
 		t.Fatal("the session should stay open until the built-in screen is closed")
 	}
+	clickButton(closeID)
+	if m.confirm != closeID || menuVisible() {
+		t.Fatal("closing the built-in screen should use the disconnect confirmation")
+	}
+	clickButton("confirm-cancel")
 	args, err := os.ReadFile(videoArgsLog)
 	if err != nil {
 		t.Fatal(err)
@@ -482,11 +553,15 @@ esac
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	m.mirror.run.native.Close()
-	wait(func() bool { return m.status.State == rdpclient.StateClosed }, m.syncMirror)
-	m.closeTab(h.ID)
+	m.click(c, "display:7")
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 7 }, m.syncMirror)
+	clickButton(closeID)
+	clickButton("tab-disconnect")
 	if m.page != "hosts" || len(m.tabs) != 0 {
-		t.Fatal("Android tab did not close")
+		t.Fatal("disconnect did not close the Android tab")
+	}
+	if _, err := os.Stat(exited + ".other"); !os.IsNotExist(err) {
+		t.Fatalf("disconnect should leave the Android app open, stat error = %v", err)
 	}
 
 }

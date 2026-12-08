@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/draw"
 	"sync"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -14,10 +15,11 @@ import (
 )
 
 const (
-	sshCellWidth  = 10
-	sshCellHeight = 20
-	sshFontSize   = 16
-	sshPadding    = 12
+	sshCellWidth           = 10
+	sshCellHeight          = 20
+	sshFontSize            = 16
+	sshPadding             = 12
+	sshCursorBlinkInterval = 500 * time.Millisecond
 )
 
 // The first 16 ANSI colors also occupy the first 16 slots of the 256-color palette.
@@ -45,11 +47,36 @@ func newSSHEmulator(width, height int) *vt.Emulator {
 	terminal.SetDefaultBackgroundColor(ansi.RGBColor{R: 0x1c, G: 0x1f, B: 0x26})
 	foreground := ansi.RGBColor{R: 0xe6, G: 0xe9, B: 0xf0}
 	terminal.SetDefaultForegroundColor(foreground)
-	terminal.SetDefaultCursorColor(foreground)
+	terminal.SetDefaultCursorColor(ansi.RGBColor{R: 0x83, G: 0xdf, B: 0xb6})
 	for index, value := range sshANSIPalette {
 		terminal.SetIndexedColor(index, value)
 	}
 	return terminal
+}
+
+func (s *sshTerminal) updateCursorBlink(now time.Time) time.Time {
+	_, blink := s.CursorStyle()
+	s.offset = min(s.offset, s.historyRows())
+	if s.offset != 0 || s.CursorHidden() || !blink {
+		s.cursorBlinkAt = time.Time{}
+		if s.cursorBlinkOff {
+			s.cursorBlinkOff = false
+			s.repaint = true
+		}
+		return time.Time{}
+	}
+	pos := s.CursorPosition()
+	if s.cursorBlinkAt.IsZero() || pos != s.cursorBlinkPos {
+		s.cursorBlinkPos = pos
+		s.cursorBlinkOff = false
+	} else if !now.Before(s.cursorBlinkAt) {
+		s.cursorBlinkOff = !s.cursorBlinkOff
+	} else {
+		return time.Time{}
+	}
+	s.repaint = true
+	s.cursorBlinkAt = now.Add(sshCursorBlinkInterval)
+	return s.cursorBlinkAt
 }
 
 func (s *sshTerminal) cellColor(value, fallback color.Color) color.Color {
@@ -113,6 +140,10 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 	cursor := s.CursorPosition()
 	history := s.historyRows()
 	s.offset = min(s.offset, history)
+	cursorStyle, blink := s.CursorStyle()
+	cursorVisible := s.offset == 0 && !s.CursorHidden() && (!blink || !s.cursorBlinkOff)
+	blockCursor := cursorStyle != vt.CursorUnderline && cursorStyle != vt.CursorBar
+	cursorInk := image.NewUniform(s.CursorColor())
 	selectionBG := image.NewUniform(color.RGBA{R: 0x37, G: 0x55, B: 0xa1, A: 0xff})
 	selectionFG := image.NewUniform(color.White)
 	for y := range s.Height() {
@@ -125,8 +156,9 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 				width = max(1, cell.Width)
 			}
 			selected := x < last && x+width > first && first < last
+			atBlockCursor := cursorVisible && blockCursor && y == cursor.Y && cursor.X >= x && cursor.X < x+width
 			if cell == nil {
-				if !selected {
+				if !selected && !atBlockCursor {
 					continue
 				}
 				cell = &uv.EmptyCell
@@ -134,10 +166,14 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 			area := image.Rect(x*sshCellWidth, y*sshCellHeight, (x+width)*sshCellWidth, (y+1)*sshCellHeight)
 			area = area.Add(grid.Min).Intersect(grid)
 			var ink *image.Uniform
-			if selected {
+			switch {
+			case atBlockCursor:
+				draw.Draw(s.screen, area, cursorInk, image.Point{}, draw.Src)
+				ink = image.NewUniform(defaultBG)
+			case selected:
 				draw.Draw(s.screen, area, selectionBG, image.Point{}, draw.Src)
 				ink = selectionFG
-			} else {
+			default:
 				fg := s.cellColor(cell.Style.Fg, defaultFG)
 				bg := s.cellColor(cell.Style.Bg, defaultBG)
 				if cell.Style.Attrs&uv.AttrReverse != 0 {
@@ -160,10 +196,15 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 			x += width - 1
 		}
 	}
-	if s.offset == 0 && !s.CursorHidden() {
-		x, y := cursor.X*sshCellWidth, (cursor.Y+1)*sshCellHeight
-		area := image.Rect(x, y-2, x+sshCellWidth, y).Add(grid.Min).Intersect(grid)
-		draw.Draw(s.screen, area, image.NewUniform(s.CursorColor()), image.Point{}, draw.Src)
+	if cursorVisible && !blockCursor {
+		x, y := cursor.X*sshCellWidth, cursor.Y*sshCellHeight
+		area := image.Rect(x, y, x+sshCellWidth, y+sshCellHeight)
+		if cursorStyle == vt.CursorBar {
+			area.Max.X = area.Min.X + 2
+		} else {
+			area.Min.Y = area.Max.Y - 2
+		}
+		draw.Draw(s.screen, area.Add(grid.Min).Intersect(grid), cursorInk, image.Point{}, draw.Src)
 	}
 	return s.screen, nil
 }

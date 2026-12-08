@@ -47,9 +47,11 @@ type Mod struct {
 	library               connectionTab
 	tabs                  []*connectionTab
 	resumeTab             *connectionTab
+	tabCloseMenu          *tabCloseMenu
 	libraryHost           string
 	libraryGroup          string
 	picker                *hostPicker
+	popupTap              popupTap
 	hostGroupPickerOpen   bool
 	sidebarCollapsed      bool
 	sidebarAddOpen        bool
@@ -270,7 +272,16 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			m.focusHostName = !c.Content().Focus(field)
 		}
 	}
-	if m.picker != nil {
+	if menu := m.tabCloseMenu; menu != nil {
+		if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
+			m.dismissTabCloseMenu()
+		} else if menu.focus {
+			content := c.Content()
+			if button, ok := content.HTMLControl(content.Root(), "tab-exit-app"); ok {
+				menu.focus = !content.Focus(button)
+			}
+		}
+	} else if m.picker != nil {
 		if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
 			m.closeHostPicker()
 		}
@@ -291,7 +302,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	// throttle below deliberately does not gate the session flush: a dropped
 	// flush would leave the app idle with a stale picture.
 	if m.page == "rdp" {
-		if m.floatingToolbar.positioned {
+		if m.floatingToolbar.positioned || m.displayPickerOpen() {
 			m.layoutToolbar()
 		}
 		if m.mirror == nil {
@@ -408,6 +419,7 @@ func (m *Mod) statusText(status rdpclient.Snapshot) string {
 
 func (m *Mod) route(page string) {
 	m.closeHostPicker()
+	m.dismissTabCloseMenu()
 	m.setHostGroupPicker(false)
 	m.setSSHCredentialPicker("")
 	m.setSidebarAddMenu(false)
@@ -1135,7 +1147,7 @@ func (m *Mod) launcherKeys(c *module.Context) {
 
 func (m *Mod) bindDesktopInput() {
 	m.window.Keyboard.Ready = func() bool {
-		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.client != nil &&
+		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.tabCloseMenu == nil && m.client != nil &&
 			m.client.Status().State == rdpclient.StateConnected
 	}
 	m.window.Keyboard.OverFrame = func(x, y float32) bool {
@@ -1169,7 +1181,7 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 		}
 		return nil
 	}
-	if m.confirm != "" || m.picker != nil {
+	if m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil {
 		return nil
 	}
 	if !native && !content.Has[ui.StyleOverride[ui.TextFieldStyle]](control) {
@@ -1258,7 +1270,7 @@ func (m *Mod) remoteKeys(state *input.State) bool {
 	if m.page != "rdp" || (m.client == nil && m.mirror == nil) {
 		return false
 	}
-	if m.confirm != "" || m.picker != nil {
+	if m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil {
 		return true
 	}
 	stateNow := m.status.State
@@ -1313,6 +1325,7 @@ func unicodeOnly(text string) string {
 
 func (m *Mod) requestConfirm(kind, title, description string, args ...any) {
 	m.closeHostPicker()
+	m.dismissTabCloseMenu()
 	m.setSidebarAddMenu(false)
 	m.cancelGroupEdit()
 	m.cancelHostDrag()
@@ -1340,6 +1353,9 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		if event.HTMLKind == htmlui.EventClick && strings.HasPrefix(event.HTMLID, "window-") {
 			m.click(c, event.HTMLID)
 		}
+		return nil
+	}
+	if m.tabCloseMenu != nil && event.HTMLKind != htmlui.EventClick {
 		return nil
 	}
 	if m.confirm != "" && event.HTMLKind == htmlui.EventClick && !strings.HasPrefix(event.HTMLID, "confirm-") {
@@ -1394,6 +1410,7 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		}
 		return nil
 	case htmlui.EventClick:
+		defer func() { m.popupTap = popupTap{} }()
 		if event.HTMLID == "rdp-keyboard" {
 			return nil
 		}
@@ -1402,6 +1419,16 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			return nil
 		}
 	default:
+		switch event.Event.Kind {
+		case scene.InputEventPress, scene.InputEventCancel:
+			m.popupTap = popupTap{}
+		case scene.InputEventTap:
+			if event.Event.Device != input.PointerDeviceNone {
+				m.popupTap = popupTap{event.HTMLID, popupPoint{event.Event.X, event.Event.Y}}
+			} else {
+				m.popupTap = popupTap{}
+			}
+		}
 		if m.sidebarAddOpen && event.Event.Kind == scene.InputEventPress {
 			menu, _ := m.node("sidebar-add-menu").Bounds()
 			if event.HTMLID != "sidebar-add" && !containsPoint(menu, event.Event.X, event.Event.Y) {
@@ -1642,6 +1669,16 @@ func (m *Mod) remotePoint(x, y float32) (int, int, bool) {
 func (m *Mod) resetInput(c *module.Context) { m.value(c, "rdp-input", "") }
 
 func (m *Mod) click(c *module.Context, id string) {
+	if menu := m.tabCloseMenu; menu != nil {
+		m.dismissTabCloseMenu()
+		switch id {
+		case "tab-exit-app":
+			m.exitTabApp(menu)
+		case "tab-disconnect":
+			m.closeTab(menu.tab.selected)
+		}
+		return
+	}
 	if id == "host-group-choose" {
 		m.toggleHostGroupPicker(c)
 		return
@@ -1653,6 +1690,9 @@ func (m *Mod) click(c *module.Context, id string) {
 	m.setHostGroupPicker(false)
 	if id == "sidebar-add" {
 		m.closeHostPicker()
+		if !m.sidebarAddOpen {
+			m.placePopup("sidebar-add-menu", m.popupAnchor(c, id), compactMenuWidth, menuHeight(2))
+		}
 		m.setSidebarAddMenu(!m.sidebarAddOpen)
 		return
 	}
@@ -1669,7 +1709,7 @@ func (m *Mod) click(c *module.Context, id string) {
 		if m.picker != nil {
 			m.closeHostPicker()
 		} else {
-			m.openHostPicker()
+			m.openHostPicker(c)
 		}
 		return
 	}
@@ -1713,6 +1753,10 @@ func (m *Mod) click(c *module.Context, id string) {
 		case "close":
 			tab := m.tabFor(value)
 			if tab == nil {
+				return
+			}
+			if tab.mirror != nil && tab.mirror.display != 0 {
+				m.openTabCloseMenu(c, tab)
 				return
 			}
 			if tab.ssh != nil {
@@ -1819,18 +1863,26 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "android-serial", "android-wireless":
 		m.draft.Wireless = id == "android-wireless"
 		m.renderHostProtocol()
-	case "android-exit-app":
-		m.closeAndroidAppScreen()
 	case "android-back":
 		m.pressAndroidButton("back")
 	case "screens-toggle":
 		if m.mirror != nil {
 			m.mirror.picker = !m.mirror.picker
+			if m.mirror.picker {
+				anchor := m.popupAnchor(c, id)
+				m.mirror.pickerAnchor = &anchor
+			}
 			m.toolbar.keys = false
 			m.renderToolbar()
 			if m.mirror.picker {
 				m.refreshDisplays()
 			}
+		}
+	case "screens-dismiss":
+		if m.displayPickerOpen() {
+			m.mirror.picker = false
+			m.renderToolbar()
+			m.focusInput = true
 		}
 	case "screens-refresh":
 		m.refreshDisplays()
@@ -1949,7 +2001,11 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.renderRelaySettings()
 	case "setting-relay-copy":
 		if m.relaySettings.server != nil && m.host != nil && m.host.SetClipboardText != nil {
-			m.host.SetClipboardText(m.relaySettings.key, nil)
+			m.host.SetClipboardText(m.relaySettings.key, func(ok bool) {
+				if ok {
+					m.showToast(m.tr("已复制连接密钥"))
+				}
+			})
 		}
 	case "setting-mcp-enabled":
 		m.mcp.enabled = !m.mcp.enabled

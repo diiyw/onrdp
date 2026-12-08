@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/color"
 	"image/png"
@@ -16,7 +19,12 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/onix-engine/onix/module"
+	"golang.org/x/crypto/ssh"
 	"onrdp/internal/mcpserver"
+	"onrdp/internal/platform"
+	"onrdp/internal/rdpclient"
+	"onrdp/internal/sshclient"
 	"onrdp/internal/store"
 )
 
@@ -113,38 +121,10 @@ func TestMCPControlsSavedVNCSession(t *testing.T) {
 	defer session.Close()
 
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 5 {
+	if err != nil || len(tools.Tools) != 6 {
 		t.Fatalf("list tools: %v, %v", tools, err)
 	}
-	call := func(name string, args any, wantError bool) *mcp.CallToolResult {
-		t.Helper()
-		type result struct {
-			value *mcp.CallToolResult
-			err   error
-		}
-		done := make(chan result, 1)
-		go func() {
-			reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
-			done <- result{reply, err}
-		}()
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
-		for {
-			select {
-			case reply := <-done:
-				if reply.err != nil || reply.value.IsError != wantError {
-					t.Fatalf("%s returned %v, %v", name, reply.value, reply.err)
-				}
-				return reply.value
-			case <-tick.C:
-				if err := runtime.Update(.016); err != nil {
-					t.Fatal(err)
-				}
-			case <-ctx.Done():
-				t.Fatalf("%s timed out: %v", name, ctx.Err())
-			}
-		}
-	}
+	call := mcpToolCaller(t, ctx, runtime, session)
 
 	list := call("list_hosts", struct{}{}, false)
 	payload, err := json.Marshal(list.StructuredContent)
@@ -174,6 +154,7 @@ func TestMCPControlsSavedVNCSession(t *testing.T) {
 		color.NRGBAModel.Convert(frame.At(1, 0)) != (color.NRGBA{G: 255, A: 255}) {
 		t.Fatalf("unexpected screenshot: %v, %v", frame, err)
 	}
+	call("execute_ssh_command", mcpserver.SSHCommandArgs{HostID: host.ID, Command: "pwd"}, true)
 	call("click_mouse", mcpserver.ClickArgs{HostID: host.ID, X: 2}, true)
 	call("send_keyboard", mcpserver.KeyboardArgs{HostID: host.ID, Text: "a"}, false)
 	call("send_keyboard", mcpserver.KeyboardArgs{HostID: host.ID, Keys: []string{"Enter"}}, false)
@@ -200,6 +181,212 @@ func TestMCPControlsSavedVNCSession(t *testing.T) {
 	mod.click(c, "setting-mcp-save")
 	if mod.mcp.server != nil || mod.vault.Settings().MCP.Enabled {
 		t.Fatal("disabling MCP did not stop the listener")
+	}
+}
+
+func TestMCPExecutesSSHCommands(t *testing.T) {
+	host := &module.Host{}
+	window := &platform.DesktopWindow{}
+	defer window.Bind(host)()
+	c, mod, runtime, _ := mountRuntimeWorldSizeWithHost(t, fixtureWidth, fixtureHeight, host)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	target := store.Host{ID: "ssh", Name: "Test SSH", Protocol: store.SSH, Address: "127.0.0.1",
+		Port: listener.Addr().(*net.TCPAddr).Port, User: "tester", Password: "test-only"}
+	if err := mod.vault.SaveHost(target); err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := sshclient.HostKeyVerifier(mod.sshHostKeyDir, func(string, string) bool { return true })
+	if err := verify(target.Endpoint(), nil, signer.PublicKey()); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PasswordCallback: func(conn ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		if conn.User() == target.User && string(password) == target.Password {
+			return nil, nil
+		}
+		return nil, errors.New("unexpected SSH credentials")
+	}}
+	cfg.AddHostKey(signer)
+	peer := make(chan error, 1)
+	go func() { peer <- runMCPSSHFixture(listener, cfg) }()
+
+	mcpListener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := mcpserver.Serve(mcpListener, "1.0.0", "test-token", mod.mcp.app)
+	defer server.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "onrdp-test", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   "http://" + mcpListener.Addr().String() + mcpserver.Path,
+		HTTPClient: &http.Client{Transport: mcpAuthTransport{token: "test-token"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call := mcpToolCaller(t, ctx, runtime, session)
+	args := mcpserver.SSHCommandArgs{HostID: target.ID, Command: "pwd"}
+	call("execute_ssh_command", args, true)
+	call("connect_host", mcpserver.HostArgs{HostID: target.ID}, false)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for mod.tabFor(target.ID).status.State == rdpclient.StateConnecting {
+		select {
+		case err := <-peer:
+			t.Fatalf("SSH peer closed during connect: %v", err)
+		case <-ctx.Done():
+			t.Fatal("SSH connection timed out")
+		case <-tick.C:
+			if err := runtime.Update(.016); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mod.click(c, "nav-settings")
+	call("execute_ssh_command", mcpserver.SSHCommandArgs{HostID: target.ID, Command: " "}, true)
+	result := call("execute_ssh_command", args, false)
+	payload, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output sshclient.CommandResult
+	if err := json.Unmarshal(payload, &output); err != nil {
+		t.Fatal(err)
+	}
+	if output.Stdout != strings.Repeat("x", 64<<10) || output.Stderr != "test error\n" || output.ExitCode != 7 || !output.Truncated {
+		t.Fatalf("unexpected SSH result: stdout length %d, stderr %q, exit %d, truncated %t", len(output.Stdout), output.Stderr, output.ExitCode, output.Truncated)
+	}
+	if len(result.Content) != 1 {
+		t.Fatalf("unexpected MCP content: %d blocks", len(result.Content))
+	}
+	if _, ok := result.Content[0].(*mcp.TextContent); !ok {
+		t.Fatalf("unexpected MCP content: %T", result.Content[0])
+	}
+	if tab := mod.tabFor(target.ID); tab.sessionStatus().State != rdpclient.StateConnected {
+		t.Fatal("the interactive SSH session closed after executing a command")
+	}
+	mod.closeTab(target.ID)
+	select {
+	case err := <-peer:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("SSH peer did not finish")
+	}
+}
+
+func runMCPSSHFixture(listener net.Listener, cfg *ssh.ServerConfig) error {
+	conn, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	peer, channels, requests, err := ssh.NewServerConn(conn, cfg)
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+	go ssh.DiscardRequests(requests)
+
+	open := func() (ssh.Channel, <-chan *ssh.Request, error) {
+		channel := <-channels
+		if channel == nil || channel.ChannelType() != "session" {
+			return nil, nil, errors.New("expected an SSH session channel")
+		}
+		return channel.Accept()
+	}
+	shell, requests, err := open()
+	if err != nil {
+		return err
+	}
+	defer shell.Close()
+	for _, kind := range []string{"pty-req", "shell"} {
+		req := <-requests
+		if req == nil || req.Type != kind {
+			return fmt.Errorf("missing shell request %s", kind)
+		}
+		if err := req.Reply(true, nil); err != nil {
+			return err
+		}
+	}
+	go ssh.DiscardRequests(requests)
+	command, requests, err := open()
+	if err != nil {
+		return err
+	}
+	defer command.Close()
+	req := <-requests
+	var payload struct{ Command string }
+	if req == nil || req.Type != "exec" || ssh.Unmarshal(req.Payload, &payload) != nil || payload.Command != "pwd" {
+		return errors.New("missing expected SSH exec request")
+	}
+	if err := req.Reply(true, nil); err != nil {
+		return err
+	}
+	if _, err := command.Write(bytes.Repeat([]byte("x"), (64<<10)+1)); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(command.Stderr(), "test error\n"); err != nil {
+		return err
+	}
+	if _, err := command.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{7})); err != nil {
+		return err
+	}
+	if err := command.Close(); err != nil {
+		return err
+	}
+	if _, err := shell.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("interactive shell ended unexpectedly: %v", err)
+	}
+	return nil
+}
+
+func mcpToolCaller(t *testing.T, ctx context.Context, runtime *module.Runtime, session *mcp.ClientSession) func(string, any, bool) *mcp.CallToolResult {
+	return func(name string, args any, wantError bool) *mcp.CallToolResult {
+		t.Helper()
+		type result struct {
+			value *mcp.CallToolResult
+			err   error
+		}
+		done := make(chan result, 1)
+		go func() {
+			reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+			done <- result{reply, err}
+		}()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case reply := <-done:
+				if reply.err != nil || reply.value.IsError != wantError {
+					t.Fatalf("%s returned %v, %v", name, reply.value, reply.err)
+				}
+				return reply.value
+			case <-tick.C:
+				if err := runtime.Update(.016); err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatalf("%s timed out: %v", name, ctx.Err())
+			}
+		}
 	}
 }
 

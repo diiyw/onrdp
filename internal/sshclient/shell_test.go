@@ -135,7 +135,7 @@ func TestInteractiveShell(t *testing.T) {
 			input := make(chan []byte, 1)
 			resize := make(chan image.Point, 1)
 			var output bytes.Buffer
-			err = Run(ctx, h, ssh.FixedHostKey(hostKey.PublicKey()), Terminal{Size: image.Pt(80, 24), Input: input, Resize: resize, Output: &output, Ready: func() {
+			err = Run(ctx, h, ssh.FixedHostKey(hostKey.PublicKey()), Terminal{Size: image.Pt(80, 24), Input: input, Resize: resize, Output: &output, Ready: func(CommandRunner) {
 				input <- []byte("hello\r")
 				resize <- image.Pt(101, 35)
 			}})

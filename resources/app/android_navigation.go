@@ -27,7 +27,8 @@ func (m *Mod) closeAndroidAppScreen() bool {
 	if mirror.exitResult != nil || (mirror.returningHome && m.status.State == rdpclient.StateConnecting) {
 		return true
 	}
-	if mirror.display == 0 || m.status.State != rdpclient.StateConnected || mirror.run == nil {
+	if mirror.display == 0 || m.status.State != rdpclient.StateConnected || mirror.run == nil ||
+		mirror.run.display != mirror.display || mirror.run.cancelledForSwitch {
 		return false
 	}
 	current, _ := displayByID(mirror.displays, mirror.display)

@@ -118,8 +118,11 @@ In **Settings → MCP**, enter the listen IP and port, enable the MCP server, an
 | `send_keyboard` | Takes `host_id` and either `text` or `keys`, such as `["Ctrl", "Alt", "Delete"]`. |
 | `click_mouse` | Takes `host_id`, screenshot pixel coordinates `x` and `y`, and an optional `button` (`left`, `right`, or `middle`). The origin is the top-left pixel at `(0, 0)`. |
 | `take_screenshot` | Takes `host_id` and returns the current screen as a PNG image. |
+| `execute_ssh_command` | Takes `host_id` and `command`. Runs the command in a separate channel on a connected SSH host from `list_hosts` and returns `stdout`, `stderr`, and `exit_code`. |
 
 Use the host ID from `list_hosts` with `connect_host`. Once the session connects, it can receive input and return screenshots. Confirm SSH host keys in the OnRDP window on first connection. SSH clicks reach terminal programs that enable mouse reporting.
+
+SSH command calls wait up to 25 seconds. Each output stream is capped at 64 KiB and the result sets `truncated` if either stream exceeds that limit. A nonzero exit code is returned with the command's output.
 
 ## Troubleshooting
 

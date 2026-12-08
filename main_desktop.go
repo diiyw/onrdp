@@ -56,8 +56,12 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 		if w == launcher {
 			launcherContext = app.Context
 		}
+		poll, release, err := observeWindow(app, launcherContext, w)
+		if err != nil {
+			app.Destroy()
+			return err
+		}
 		keyboard := installWindowKeyboard(app, w, &keyboards)
-		poll, release := observeWindow(app.Context, launcherContext, w)
 		polls[w] = poll
 		w.RequestClose = func() { app.RequestClose() }
 		if err := application.Add(app, func() {

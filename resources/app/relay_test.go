@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +18,16 @@ import (
 	"onrdp/internal/store"
 
 	"github.com/onix-engine/onix/input"
+	"github.com/onix-engine/onix/module"
 )
 
 func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
-	serverContext, server := mountFixture(t)
+	var copiedKey string
+	var completeCopy func(bool)
+	clipboardHost := &module.Host{SetClipboardText: func(text string, complete func(bool)) {
+		copiedKey, completeCopy = text, complete
+	}}
+	serverContext, server, _, _ := mountRuntimeWorldSizeWithHost(t, fixtureWidth, fixtureHeight, clipboardHost)
 	clientContext, client, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
 	state, frame := launcherFrames(t, runtime, world)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -64,6 +71,31 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 	server.click(serverContext, "setting-relay-action")
 	if server.relaySettings.server == nil {
 		t.Fatalf("start relay: %v", server.relaySettings.err)
+	}
+	server.click(serverContext, "setting-relay-show-key")
+	server.click(serverContext, "setting-relay-copy")
+	if copiedKey != server.relaySettings.key || completeCopy == nil {
+		t.Fatal("copy did not send the relay key with a completion callback")
+	}
+	completeCopy(false)
+	if _, hidden := attribute(serverContext, "toast", "hidden"); !hidden {
+		t.Fatal("copy showed a success notification after a failed clipboard write")
+	}
+	server.click(serverContext, "setting-relay-copy")
+	completeCopy(true)
+	if _, hidden := attribute(serverContext, "toast", "hidden"); hidden {
+		t.Fatal("copy left the success notification hidden")
+	}
+	root, err := serverContext.Content().HTMLRoot(serverContext.Content().Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	toast, ok := root.FindByID("toast")
+	if !ok {
+		t.Fatal("copy notification node is missing")
+	}
+	if got, _ := toast.Serialize(); !strings.Contains(got, "已复制连接密钥") {
+		t.Fatalf("copy notification = %q", got)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)

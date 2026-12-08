@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"onrdp/internal/sshclient"
 )
 
 const Path = "/mcp"
@@ -45,6 +46,11 @@ type ClickArgs struct {
 	Button string `json:"button,omitempty" jsonschema:"left (default), right, or middle"`
 }
 
+type SSHCommandArgs struct {
+	HostID  string `json:"host_id" jsonschema:"ID of a connected SSH host from list_hosts"`
+	Command string `json:"command" jsonschema:"Non-interactive command to execute on the SSH host"`
+}
+
 type Connection struct {
 	HostID string `json:"host_id"`
 	State  string `json:"state"`
@@ -56,6 +62,7 @@ type Backend interface {
 	Keyboard(context.Context, KeyboardArgs) error
 	Click(context.Context, ClickArgs) error
 	Screenshot(context.Context, string) (*image.NRGBA, error)
+	ExecuteSSH(context.Context, SSHCommandArgs) (sshclient.CommandResult, error)
 }
 
 func handler(version, token string, backend Backend) http.Handler {
@@ -102,6 +109,17 @@ func handler(version, token string, backend Backend) http.Handler {
 			return &mcp.CallToolResult{Content: []mcp.Content{
 				&mcp.ImageContent{Data: pngData.Bytes(), MIMEType: "image/png"},
 			}}, nil, nil
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "execute_ssh_command", Description: "Run a non-interactive command on a connected SSH host and return stdout, stderr, and its exit code."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, args SSHCommandArgs) (*mcp.CallToolResult, sshclient.CommandResult, error) {
+			if strings.TrimSpace(args.Command) == "" {
+				return nil, sshclient.CommandResult{}, errors.New("command must not be empty")
+			}
+			// Leave time to write the result before the HTTP write deadline.
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			result, err := backend.ExecuteSSH(ctx, args)
+			return nil, result, err
 		})
 
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },

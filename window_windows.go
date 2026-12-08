@@ -14,15 +14,16 @@ import "C"
 import (
 	"unsafe"
 
+	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
 
-func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, release func()) {
-	hwnd := (C.HWND)(unsafe.Pointer(ctx.NativeHandle()))
+func observeWindow(app *onix.App, _ *window.Context, w *platform.DesktopWindow) (poll, release func(), err error) {
+	hwnd := (C.HWND)(unsafe.Pointer(app.Context.NativeHandle()))
 	w.Activate = func() { C.activateWindow(hwnd) }
 	if w.SetFrameVisible == nil {
-		return func() {}, func() {}
+		return func() {}, func() {}, nil
 	}
 
 	maximized := C.IsZoomed(hwnd) != 0
@@ -32,5 +33,5 @@ func observeWindow(ctx, _ *window.Context, w *platform.DesktopWindow) (poll, rel
 			maximized = next
 			w.SetFrameVisible(!maximized)
 		}
-	}, func() {}
+	}, func() {}, nil
 }

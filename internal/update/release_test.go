@@ -8,8 +8,26 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestNewSkipsDevelopmentBuild(t *testing.T) {
+	if installerName(runtime.GOOS, runtime.GOARCH) == "" {
+		t.Skip("platform has no official installer")
+	}
+	previous := buildVersion
+	t.Cleanup(func() { buildVersion = previous })
+
+	buildVersion = "0.0.0\n"
+	if New() != nil {
+		t.Fatal("development build created an update client")
+	}
+	buildVersion = "0.0.1\n"
+	if New() == nil {
+		t.Fatal("release build did not create an update client")
+	}
+}
 
 func TestDownloadRejectsBadInstallerAndReusesVerifiedCache(t *testing.T) {
 	const expected = "verified installer"

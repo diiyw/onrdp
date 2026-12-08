@@ -16,6 +16,7 @@ import (
 	"onrdp/internal/i18n"
 	"onrdp/internal/mcpserver"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/sshclient"
 	"onrdp/internal/store"
 )
 
@@ -27,7 +28,7 @@ type mcpApp struct {
 }
 
 // Session and terminal state belong to the app loop. HTTP handlers queue work
-// there, then encode the captured image on their own goroutine.
+// there, then encode the result on their own goroutine.
 func onAppLoop[T any](ctx context.Context, app *mcpApp, action func(*module.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -246,6 +247,23 @@ func (a *mcpApp) Screenshot(ctx context.Context, id string) (*image.NRGBA, error
 		}
 		return frame, nil
 	})
+}
+
+func (a *mcpApp) ExecuteSSH(ctx context.Context, args mcpserver.SSHCommandArgs) (sshclient.CommandResult, error) {
+	run, err := onAppLoop(ctx, a, func(*module.Context) (sshclient.CommandRunner, error) {
+		tab, _, err := a.connectedTab(args.HostID)
+		if err != nil {
+			return nil, err
+		}
+		if tab.ssh == nil || tab.ssh.runCommand == nil {
+			return nil, errors.New("execute_ssh_command requires a direct SSH session")
+		}
+		return tab.ssh.runCommand, nil
+	})
+	if err != nil {
+		return sshclient.CommandResult{}, err
+	}
+	return run(ctx, args.Command)
 }
 
 var mcpNamedKeys = map[string]input.KeyCode{

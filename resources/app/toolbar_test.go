@@ -155,18 +155,12 @@ func TestAndroidToolbarAppScreenControls(t *testing.T) {
 		t.Fatalf("display refresh button bounds = %+v", refresh)
 	}
 	toggle, _ := m.node("rdp-toolbar-toggle").Bounds()
-	exit, _ := m.node("android-exit-app").Bounds()
 	screens, _ := m.node("screens-toggle").Bounds()
-	if exit.Width != 28 || exit.Y != screens.Y || exit.X < toggle.X+toggle.Width || exit.X+exit.Width > screens.X {
-		t.Fatalf("expected close app between toolbar toggle and displays: toggle=%+v exit=%+v screens=%+v", toggle, exit, screens)
+	if screens.Width != 28 || screens.Y != toggle.Y || screens.X != toggle.X+toggle.Width+2 {
+		t.Fatalf("expected display picker next to toolbar toggle: toggle=%+v screens=%+v", toggle, screens)
 	}
-	m.mirror.display = 0
-	m.renderToolbar()
-	if err := c.Content().SyncHTML(); err != nil {
-		t.Fatal(err)
-	}
-	if visible(m.node("android-exit-app")) {
-		t.Fatal("close app is visible on the built-in display")
+	if _, ok := m.root.FindByID("android-exit-app"); ok {
+		t.Fatal("close app button still exists in the toolbar")
 	}
 }
 

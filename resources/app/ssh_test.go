@@ -136,6 +136,61 @@ func TestSSHInputCaretFollowsTerminalCursor(t *testing.T) {
 	}
 }
 
+func TestSSHCursorBlinksWhileIdle(t *testing.T) {
+	var deadline time.Time
+	host := &module.Host{WakeAt: func(at time.Time) { deadline = at }}
+	c, m, _, _ := mountRuntimeWorldSizeWithHost(t, 1024, 700, host)
+	s := &sshTerminal{Emulator: newSSHEmulator(80, 24), resize: make(chan image.Point, 1)}
+	defer s.Emulator.Close()
+	tab := &connectionTab{ssh: s, frame: &frameTexture{}, status: rdpclient.Snapshot{State: rdpclient.StateConnected}}
+	defer tab.frame.Dispose()
+	m.activateTab(tab)
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+
+	cursor := color.RGBA{R: 0x83, G: 0xdf, B: 0xb6, A: 255}
+	background := color.RGBAModel.Convert(s.BackgroundColor()).(color.RGBA)
+	expectPixel := func(x, y int, want color.RGBA) {
+		t.Helper()
+		if got := s.screen.RGBAAt(sshPadding+x, sshPadding+y); got != want {
+			t.Fatalf("pixel at (%d, %d) = %v, want %v", x, y, got, want)
+		}
+	}
+	expectBlinkScheduled := func() {
+		t.Helper()
+		if deadline.IsZero() || deadline != s.cursorBlinkAt {
+			t.Fatalf("wake deadline = %v, want %v", deadline, s.cursorBlinkAt)
+		}
+	}
+
+	m.updateSSH()
+	expectBlinkScheduled()
+	expectPixel(0, 0, cursor)
+	expectPixel(sshCellWidth-1, sshCellHeight-1, cursor)
+	expectPixel(sshCellWidth, 0, background)
+	for _, want := range []color.RGBA{background, cursor} {
+		s.cursorBlinkAt = time.Now().Add(-time.Millisecond)
+		deadline = time.Time{}
+		m.updateSSH()
+		expectBlinkScheduled()
+		expectPixel(0, 0, want)
+		expectPixel(sshCellWidth-1, sshCellHeight-1, want)
+	}
+
+	s.writeOutput([]byte("\x1b[6 q"))
+	deadline = time.Time{}
+	m.updateSSH()
+	expectPixel(0, 0, cursor)
+	expectPixel(sshCellWidth-1, sshCellHeight-1, background)
+	if !deadline.IsZero() {
+		t.Fatal("steady cursor scheduled another blink")
+	}
+	s.writeOutput([]byte("\x1b[?25l"))
+	m.updateSSH()
+	expectPixel(0, 0, background)
+}
+
 func TestSSHStageAndFrameColors(t *testing.T) {
 	c, m, _, _ := mountRuntimeWorldSizeWithHost(t, 1024, 700, &module.Host{})
 	terminal := newSSHEmulator(80, 24)
@@ -363,6 +418,80 @@ func TestSSHSelectAndCopy(t *testing.T) {
 	frame()
 	if s.offset != 0 {
 		t.Fatalf("scrollback offset after returning to live output = %d, want 0", s.offset)
+	}
+}
+
+func TestSSHMouseWheelFollowsMouseReporting(t *testing.T) {
+	c, m, runtime := mountRuntimeSize(t, 1024, 700)
+	tab := &connectionTab{frame: &frameTexture{}}
+	m.tabs = append(m.tabs, tab)
+	m.activateTab(tab)
+	inputs := make(chan (<-chan []byte), 1)
+	m.startSSHTerminal(store.Host{}, func(ctx context.Context, _ *sshTerminal, _ image.Point, in <-chan []byte) error {
+		inputs <- in
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	s := tab.ssh
+	in := <-inputs
+	tab.status.State = rdpclient.StateConnected
+	m.renderSession()
+	m.applySessionFrame(nil, 2*sshPadding+s.Width()*sshCellWidth, 2*sshPadding+s.Height()*sshCellHeight, 0)
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	bounds, ok := m.node("rdp-frame").Bounds()
+	if !ok {
+		t.Fatal("missing SSH frame")
+	}
+	scale, offsetX, offsetY, _ := fitSessionFrame(bounds, tab.frame.width, tab.frame.height)
+	wheel := scene.InputEvent{
+		Entity: c.Content().Root(), Kind: scene.InputEventWheel, Device: input.PointerDeviceMouse,
+		X: bounds.X + offsetX + (sshPadding+3.75*sshCellWidth)*scale,
+		Y: bounds.Y + offsetY + (sshPadding+2.5*sshCellHeight)*scale,
+	}
+	scroll := func(delta float32) {
+		t.Helper()
+		wheel.WheelY = delta
+		if err := runtime.HandleInput(wheel); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(want string) {
+		t.Helper()
+		// The marker follows any mouse reports through the same input pipe.
+		s.SendText("marker")
+		var got strings.Builder
+		for {
+			select {
+			case data := <-in:
+				if string(data) == "marker" {
+					if got.String() != want {
+						t.Fatalf("SSH input = %q, want %q", got.String(), want)
+					}
+					return
+				}
+				got.Write(data)
+			case <-time.After(time.Second):
+				t.Fatalf("SSH input did not reach the marker, got %q", got.String())
+			}
+		}
+	}
+
+	s.writeOutput([]byte(strings.Repeat("history\r\n", 2*s.Height())))
+	s.writeOutput([]byte("\x1b[?1000;1006h"))
+	scroll(0.5)
+	expect("")
+	scroll(0.5)
+	expect("\x1b[<64;4;3M")
+	s.writeOutput([]byte("\x1b[?1049h\x1b[?1002h\x1b[?1000l"))
+	scroll(-2)
+	expect("\x1b[<65;4;3M\x1b[<65;4;3M")
+	s.writeOutput([]byte("\x1b[?1002l\x1b[?1049l"))
+	scroll(1)
+	expect("")
+	if s.offset != 3 {
+		t.Fatalf("scrollback offset = %d, want 3", s.offset)
 	}
 }
 

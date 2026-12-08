@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/vt"
 	"golang.design/x/clipboard"
 
 	"onrdp/internal/rdpclient"
@@ -66,18 +65,6 @@ type sshClipboardReply struct {
 
 func (s *sshTerminal) installClipboardHandlers(allowed func() bool) {
 	s.clipboard.allowed = allowed
-	s.SetCallbacks(vt.Callbacks{
-		EnableMode: func(mode ansi.Mode) {
-			if mode == sshPasteMode {
-				s.clipboard.enabled = true
-			}
-		},
-		DisableMode: func(mode ansi.Mode) {
-			if mode == sshPasteMode {
-				s.resetClipboardMode()
-			}
-		},
-	})
 	s.RegisterEscHandler('c', func() bool {
 		s.resetClipboardMode()
 		return false

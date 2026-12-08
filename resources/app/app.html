@@ -43,7 +43,7 @@ h3{font-size:14px}
 .group-header[data-editable]:hover .group-toggle,.group-header[data-editable]:focus-within .group-toggle,.group-header[data-editable].selected .group-toggle{padding-right:31px}
 .group-toggle img.group-arrow{width:10px;height:10px}
 .group-toggle[aria-expanded="true"] .group-arrow{transform:rotate(90deg)}
-.group-hosts .nav-item{padding-left:29px}
+.group-hosts .nav-item{padding-left:43px}
 .group-name{flex:1;text-align:left}
 .group-count{font-size:11px;color:#606470}
 :where([data-theme="dark"]) .group-count{color:#acacb6}
@@ -304,11 +304,15 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .connection-tab[data-active="true"]{background:#2b3554}
 .shell[data-theme="light"] .icon-dark,.shell[data-theme="dark"] .icon-light{display:none}
 :where([data-theme="dark"]) .tab-list{scrollbar-color:#60616c #1d1d20}
-.host-picker{position:absolute;top:40px;bottom:0;left:0;right:0;z-index:12}
+.host-picker{position:absolute;inset:0;pointer-events:none;z-index:12}
 .picker-dismiss,.picker-dismiss:hover,.picker-dismiss:active{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
-.picker-menus{position:absolute;top:0;right:4px;display:flex;align-items:flex-start;pointer-events:none}
+.host-picker .picker-dismiss{top:40px;height:auto;pointer-events:auto}
+.picker-menus{position:absolute;pointer-events:none}
 .picker-menu{pointer-events:auto;width:184px;min-width:0;max-width:calc(50vw - 2px);max-height:calc(100vh - 44px);overflow-y:auto;scrollbar-width:thin;padding:4px;background:#fafafb;border:1px solid #bfc1c9;border-radius:10px}
+#picker-submenu{position:absolute}
 .ssh-copy-menu{position:absolute;width:144px;max-width:100%;max-height:100%;z-index:11}
+.tab-close-dismiss{z-index:13}
+.tab-close-menu{position:absolute;width:144px;max-width:100%;z-index:14}
 .picker-menu button,.picker-empty{width:100%;height:28px;min-height:28px;padding:0 8px;justify-content:flex-start;border:0;background:transparent;color:inherit;text-align:left}
 .ssh-copy-menu button{display:flex}
 .picker-menu button:hover,.picker-menu button[aria-expanded="true"],.titlebar .chrome-icon[aria-current="page"]{background:#dfe6fb}
@@ -326,7 +330,7 @@ h3{font-size:14px}
 .sidebar-header{height:47px;flex-shrink:0}
 .sidebar-header .search{flex:1;width:auto}
 .sidebar-header button{width:26px;height:27px;min-height:0;flex-shrink:0;padding:0}
-.sidebar-add-menu{top:41px;right:8px;width:144px;max-width:calc(100% - 16px);position:absolute;z-index:9}
+.sidebar-add-menu{width:144px;max-width:100%;position:absolute;z-index:9}
 .nav-footer #host-count{font-size:12px;color:#707583;white-space:nowrap}
 #host-count{margin-right:auto}
 #nav-relay,#nav-settings{width:30px;flex-shrink:0;justify-content:center;padding:0}
@@ -345,6 +349,7 @@ h3{font-size:14px}
 .detail-row span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
 :where([data-theme="dark"]) .detail-row{border-color:#3c3c42}
 :where([data-theme="dark"]) .detail-row span:first-child{color:#b3b4bd}
+.screens-dismiss{z-index:9}
 .tool-panels{position:absolute;top:40px;right:6px;width:250px;max-width:95vw;padding:4px 7px 7px;background:#f3f3f5;border:1px solid #a8abb3;border-radius:10px;z-index:10}
 .tool-panels .rdp-keys button{min-width:0;flex:1;padding:0 2px}
 #android-refresh{flex-shrink:0}
@@ -379,7 +384,6 @@ h3{font-size:14px}
   <button id="rdp-drag" class="rdp-drag" tabindex="-1" aria-label="移动工具条" hidden><span></span><span></span><span></span></button>
   <button id="rdp-toolbar-toggle" class="rdp-toggle" aria-label="收起工具条" title="收起工具条" aria-expanded="true" aria-controls="rdp-tools"><img class="icon-light" id="rdp-toolbar-toggle-icon" src="icons/chevron.svg" alt=""><img class="icon-dark" id="rdp-toolbar-toggle-icon-dark" src="icons/chevron-dark.svg" alt=""><span id="rdp-dot" class="rdp-dot"></span></button>
   <div id="rdp-tools" class="rdp-tools">
-   <button id="android-exit-app" aria-label="关闭应用" title="关闭应用" hidden><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button>
    <button id="screens-toggle" aria-label="切换屏幕" title="切换屏幕" aria-expanded="false" aria-controls="screens-panel" hidden><img class="icon-light" src="icons/desktop.svg" alt=""><img class="icon-dark" src="icons/desktop-dark.svg" alt=""></button>
    <button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img class="icon-light" src="icons/toolbar-info.svg" alt=""><img class="icon-dark" src="icons/toolbar-info-dark.svg" alt=""></button>
    <button id="rdp-fullscreen" aria-label="全屏" title="全屏"><img class="icon-light" id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""><img class="icon-dark" id="rdp-fullscreen-icon-dark" src="icons/toolbar-fullscreen-dark.svg" alt=""></button>
@@ -398,12 +402,11 @@ h3{font-size:14px}
   <div class="search"><img src="icons/search.svg" alt=""><input id="search" placeholder="搜索主机、地址或分组" aria-label="搜索主机" autocomplete="off"></div>
   <button id="sidebar-add" aria-label="添加" aria-expanded="false" aria-controls="sidebar-add-menu"><img class="icon-light" src="icons/plus.svg" alt=""><img class="icon-dark" src="icons/plus-dark.svg" alt=""></button>
  </div>
- <div id="sidebar-add-menu" class="picker-menu sidebar-add-menu" hidden><button id="add-host">添加主机</button><button id="add-group">添加分组</button></div>
  <div id="library-scroll" class="library-scroll"><div id="host-list"></div></div>
  <div id="ungroup-drop" class="ungroup-drop" hidden>未分组</div>
  <div class="nav-footer">
   <span id="host-count">0 台主机</span>
-  <button id="nav-relay" class="nav-item" aria-label="中转" title="中转"><img class="icon-light" src="icons/relay.svg" alt=""><img class="icon-dark" src="icons/relay-dark.svg" alt=""></button>
+  <button id="nav-relay" class="nav-item" aria-label="中转" title="中转"><img src="icons/relay.svg" alt=""></button>
   <button id="nav-settings" class="nav-item" aria-label="设置" title="设置"><img src="icons/settings.svg" alt=""><span id="settings-update-dot" aria-hidden="true" hidden></span></button>
  </div>
 </nav>
@@ -625,6 +628,7 @@ h3{font-size:14px}
  </div>
 
 </section>
+<button id="screens-dismiss" class="picker-dismiss screens-dismiss" type="button" tabindex="-1" aria-hidden="true" hidden></button>
 <div id="tool-panels" class="tool-panels" hidden><div id="l10n-43" class="rdp-keys" aria-label="远程快捷键" hidden><button id="key-cad" aria-label="Ctrl+Alt+Del" title="Ctrl+Alt+Del" ><img src="icons/toolbar-cad.svg" alt=""></button><button id="key-alt-tab" aria-label="Alt+Tab" title="Alt+Tab" ><img src="icons/toolbar-alt-tab.svg" alt=""></button><button id="key-win" aria-label="Win" title="Win" ><img src="icons/toolbar-win.svg" alt=""></button><button id="key-esc" aria-label="Esc" title="Esc" ><img src="icons/toolbar-esc.svg" alt=""></button><button id="key-tab" aria-label="Tab" title="Tab" ><img src="icons/toolbar-tab.svg" alt=""></button><button id="key-enter" aria-label="Enter" title="Enter" ><img src="icons/toolbar-enter.svg" alt=""></button><button id="key-backspace" aria-label="退格" title="退格" ><img src="icons/toolbar-backspace.svg" alt=""></button></div>
   <div id="android-keys" class="rdp-keys" role="group" aria-label="安卓按键" hidden>
    <button id="android-back" aria-label="返回" title="返回"><img class="icon-light" src="icons/back.svg" alt=""><img class="icon-dark" src="icons/back-dark.svg" alt=""></button>
@@ -638,7 +642,13 @@ h3{font-size:14px}
   <div id="rdp-info" class="rdp-info" hidden><h2 id="rdp-title">远程桌面</h2><p id="rdp-address" class="mono"></p><div class="rdp-status"><span id="rdp-status">正在连接…</span><span id="rdp-size" class="mono">1600 × 900</span></div></div>
  </div>
 <div id="rdp-tooltip" class="rdp-tooltip" role="tooltip" hidden></div>
+<div id="sidebar-add-menu" class="picker-menu sidebar-add-menu" hidden><button id="add-host">添加主机</button><button id="add-group">添加分组</button></div>
 <div id="ssh-copy-menu" class="picker-menu ssh-copy-menu" hidden><button id="ssh-copy" type="button" tabindex="-1">复制</button><button id="ssh-paste" type="button" tabindex="-1">粘贴</button></div>
+<button id="tab-close-dismiss" class="picker-dismiss tab-close-dismiss" type="button" tabindex="-1" aria-hidden="true" hidden></button>
+<div id="tab-close-menu" class="picker-menu tab-close-menu" role="group" aria-label="关闭标签页" hidden>
+ <button id="tab-exit-app" type="button">退出应用</button>
+ <button id="tab-disconnect" type="button">关闭连接</button>
+</div>
 <div id="host-drag-preview" class="nav-item selected host-drag-preview" aria-hidden="true" hidden><img class="icon-light" id="host-drag-device" src="icons/desktop.svg" alt=""><img class="icon-dark" id="host-drag-device-dark" src="icons/desktop-dark.svg" alt=""><span id="host-drag-name" class="nav-label"></span></div>
 <div id="host-picker" class="host-picker" hidden>
  <button id="picker-dismiss" class="picker-dismiss" tabindex="-1" aria-hidden="true"></button>

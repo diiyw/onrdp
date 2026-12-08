@@ -118,8 +118,11 @@ RustDesk 当前支持单屏画面和键鼠操作，已在 Linux 上验证实际�
 | `send_keyboard` | 接收 `host_id` 以及 `text` 或 `keys`，例如 `["Ctrl", "Alt", "Delete"]`。 |
 | `click_mouse` | 接收 `host_id`、截图像素坐标 `x` 和 `y`，以及可选的 `button`（`left`、`right` 或 `middle`）。坐标从截图左上角的 `(0, 0)` 开始。 |
 | `take_screenshot` | 接收 `host_id`，返回当前画面的 PNG 图像。 |
+| `execute_ssh_command` | 接收 `host_id` 和 `command`。在 `list_hosts` 中已连接的 SSH 主机上通过独立通道执行非交互式命令，返回 `stdout`、`stderr` 和 `exit_code`。 |
 
 从 `list_hosts` 获取 `host_id` 后调用 `connect_host`，待主机连接成功即可截图或发送输入。SSH 首次连接仍使用 OnRDP 窗口中的主机密钥确认，远端程序启用终端鼠标报告时可接收点击。
+
+SSH 命令调用最多等待 25 秒。标准输出和标准错误各最多返回 64 KiB，任一超出时结果会标记 `truncated`。命令以非零退出码结束时，结果仍包含命令输出和退出码。
 
 ## 常见问题
 

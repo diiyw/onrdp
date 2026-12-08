@@ -1,4 +1,4 @@
-// Package sshclient opens interactive SSH shells for desktop sessions.
+// Package sshclient opens SSH shells and executes remote commands.
 package sshclient
 
 import (

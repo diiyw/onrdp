@@ -1076,6 +1076,10 @@ func TestTitlebarWindowControls(t *testing.T) {
 		if !visible(m.node("picker-empty")) || m.page != "hosts" {
 			t.Fatal("the empty connection menu should stay on the host list")
 		}
+		menu, _ := m.node("picker-menu").Bounds()
+		if menu.X != add.X || menu.Y != add.Y+add.Height {
+			t.Fatalf("keyboard-opened picker = %+v, want below the button %+v", menu, add)
+		}
 		m.click(c, "picker-dismiss")
 		m.click(c, "add-host")
 		if m.picker != nil || m.page != "edit" {
@@ -1116,6 +1120,58 @@ func TestTitlebarWindowControls(t *testing.T) {
 				t.Fatalf("window actions = %v, want %v", actions, order)
 			}
 		})
+	}
+}
+
+func TestPopupMenusFollowPointer(t *testing.T) {
+	c, m, runtime, world := mountRuntimeWorldSize(t, 420, 700)
+	m.node("shell").SetAttribute("data-window-frame", "true")
+	state, frame := launcherFrames(t, runtime, world)
+	clickAt := func(x, y float32) {
+		t.Helper()
+		state.PressMouse(input.MouseLeft, float64(x), float64(y))
+		frame()
+		state.ReleaseMouse(input.MouseLeft, float64(x), float64(y))
+		frame()
+		frame()
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPosition := func(id string, x, y float32) {
+		t.Helper()
+		menu, ok := m.node(id).Bounds()
+		if !ok || menu.X != x || menu.Y != y {
+			t.Fatalf("%s = %+v, want origin (%v, %v)", id, menu, x, y)
+		}
+	}
+	frame()
+	add, _ := m.node("sidebar-add").Bounds()
+	clickAt(add.X+9, add.Y+8)
+	assertPosition("sidebar-add-menu", add.X+9, add.Y+8)
+	clickAt(add.X-20, add.Y+40)
+	tab, _ := m.node("new-tab").Bounds()
+	clickAt(tab.X+12, tab.Y+10)
+	assertPosition("picker-menu", tab.X+12, tab.Y+10)
+	clickAt(350, 300)
+
+	if err := m.vault.SaveHost(store.Host{ID: "lab-host", Name: "Lab host", Group: "Lab", Address: "localhost", Port: 3389, User: "user", Password: "test-password"}); err != nil {
+		t.Fatal(err)
+	}
+	m.node("new-tab").SetAttribute("style", "position:absolute;right:5px;top:5px")
+	frame()
+	tab, _ = m.node("new-tab").Bounds()
+	clickAt(tab.X+12, tab.Y+10)
+	menu, _ := m.node("picker-menu").Bounds()
+	shell, _ := m.node("shell").Bounds()
+	if right := menu.X + menu.Width; right != shell.X+shell.Width-1 || menu.Y != tab.Y+10 {
+		t.Fatalf("picker near right border = %+v, shell = %+v", menu, shell)
+	}
+	group, _ := m.node("pick-group:Lab").Bounds()
+	clickAt(group.X+10, group.Y+10)
+	submenu, ok := m.node("picker-submenu").Bounds()
+	if !ok || submenu.X+submenu.Width != menu.X || submenu.Y != menu.Y {
+		t.Fatalf("submenu near right border = %+v, picker = %+v", submenu, menu)
 	}
 }
 

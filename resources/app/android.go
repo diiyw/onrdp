@@ -163,6 +163,7 @@ type androidMirror struct {
 	cancelAPK     context.CancelFunc
 	message       string
 	picker        bool
+	pickerAnchor  *popupPoint
 	pixels        []byte
 }
 
@@ -391,6 +392,7 @@ func (m *Mod) syncMirror() {
 				mirror.message = i18n.ErrorText(m.language, err)
 				m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
 				mirror.picker = true
+				mirror.pickerAnchor = nil
 				m.toolbar.collapsed = false
 			}
 			m.dirty = true

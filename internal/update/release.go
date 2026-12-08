@@ -38,8 +38,11 @@ type Client struct {
 	name string
 }
 
-// New returns nil on platforms without an official installer.
+// New returns nil for development builds and platforms without an official installer.
 func New() *Client {
+	if CurrentVersion() == "0.0.0" {
+		return nil
+	}
 	name := installerName(runtime.GOOS, runtime.GOARCH)
 	if name == "" {
 		return nil

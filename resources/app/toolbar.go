@@ -32,7 +32,6 @@ var toolbarLabels = []struct{ id, key string }{
 	{"rdp-drag", "移动工具条"},
 	{"rdp-toolbar-toggle", "收起工具条"},
 	{"android-back", "返回"},
-	{"android-exit-app", "关闭应用"},
 	{"android-key:home", "主屏幕"},
 	{"android-key:recents", "最近任务"},
 	{"android-key:volume-down", "音量减"},
@@ -68,7 +67,6 @@ func setThemedIcon(root module.HTMLNode, id, name string) {
 }
 
 func (m *Mod) renderToolbar() {
-	showExitApp := m.mirror != nil && m.mirror.display != 0 && m.status.State == rdpclient.StateConnected
 	label := "收起工具条"
 	if m.toolbar.collapsed {
 		label = "展开工具条"
@@ -95,9 +93,6 @@ func (m *Mod) renderToolbar() {
 		if m.mirror != nil {
 			count++
 		}
-		if showExitApp {
-			count++
-		}
 	}
 	m.floatingToolbar.width = count*28 + (count-1)*2
 	m.hide("rdp-drag", !session)
@@ -106,14 +101,14 @@ func (m *Mod) renderToolbar() {
 	m.node("rdp-toolbar-toggle").SetAttribute("aria-expanded", strconv.FormatBool(!m.toolbar.collapsed))
 	setThemedIcon(m.node("rdp-toolbar-toggle"), "rdp-toolbar-toggle-icon", icon)
 	m.hide("rdp-tools", m.toolbar.collapsed)
-	showScreens := m.mirror != nil && m.mirror.picker && !m.toolbar.collapsed
+	showScreens := m.displayPickerOpen()
 	m.hide("screens-toggle", m.mirror == nil)
 	m.hide("screens-panel", !showScreens)
+	m.hide("screens-dismiss", !showScreens)
 	m.node("screens-toggle").SetAttribute("aria-expanded", strconv.FormatBool(showScreens))
 	android := m.mirror != nil || (m.relayHost != nil && m.relayHost.host.Protocol == store.Android)
 	showKeys := !m.toolbar.collapsed && m.toolbar.keys && m.ssh == nil
 	m.hide("rdp-keys-toggle", m.ssh != nil || (m.client == nil && m.mirror == nil))
-	m.hide("android-exit-app", !showExitApp)
 	m.hide("tool-panels", m.page != "rdp" || (!showScreens && !showKeys && (m.toolbar.collapsed || !m.toolbar.info)))
 	m.hide("l10n-43", !showKeys || android)
 	m.hide("android-keys", !showKeys || !android)
@@ -142,18 +137,26 @@ func (m *Mod) layoutToolbar() {
 	style := fmt.Sprintf("width:%dpx", position.width)
 	if !position.positioned {
 		bar.SetAttribute("style", style)
-		return
+	} else {
+		page, _ := m.node("shell").Bounds()
+		bounds, _ := bar.Bounds()
+		width := float32(position.width)
+		position.x = max(0, min(position.x, page.Width-width))
+		position.y = max(0, min(position.y, page.Height-bounds.Height))
+		bar.SetAttribute("style", fmt.Sprintf("%s;left:%.2fpx;top:%.2fpx;right:auto", style, position.x, position.y))
 	}
-	page, _ := m.node("shell").Bounds()
-	bounds, _ := bar.Bounds()
-	width := float32(position.width)
-	position.x = max(0, min(position.x, page.Width-width))
-	position.y = max(0, min(position.y, page.Height-bounds.Height))
-	bar.SetAttribute("style", fmt.Sprintf("%s;left:%.2fpx;top:%.2fpx;right:auto", style, position.x, position.y))
 
 	panel := m.node("tool-panels")
-	if panelBounds, ok := panel.Bounds(); ok && panelBounds.Width > 0 {
-		left := max(0, min(position.x+width-panelBounds.Width, page.Width-panelBounds.Width))
+	panelBounds, panelVisible := panel.Bounds()
+	if m.displayPickerOpen() && m.mirror.pickerAnchor != nil {
+		page, _ := m.node("shell").Bounds()
+		m.placePopup("tool-panels", *m.mirror.pickerAnchor, min(250, page.Width*.95), panelBounds.Height)
+	} else if !position.positioned {
+		panel.RemoveAttribute("style")
+	} else if panelVisible {
+		page, _ := m.node("shell").Bounds()
+		bounds, _ := bar.Bounds()
+		left := max(0, min(position.x+float32(position.width)-panelBounds.Width, page.Width-panelBounds.Width))
 		top := position.y + bounds.Height + 4
 		if top+panelBounds.Height > page.Height {
 			top = max(0, position.y-panelBounds.Height-4)
@@ -166,8 +169,12 @@ func containsPoint(rect htmlui.Rect, x, y float32) bool {
 	return rect.Width > 0 && rect.Height > 0 && x >= rect.X && y >= rect.Y && x < rect.X+rect.Width && y < rect.Y+rect.Height
 }
 
+func (m *Mod) displayPickerOpen() bool {
+	return m.page == "rdp" && m.mirror != nil && m.mirror.picker && !m.toolbar.collapsed
+}
+
 func (m *Mod) overLocalUI(x, y float32) bool {
-	if m.confirm != "" || m.picker != nil || m.floatingToolbar.dragging {
+	if m.confirm != "" || m.picker != nil || m.displayPickerOpen() || m.floatingToolbar.dragging {
 		return true
 	}
 	for _, id := range []string{"titlebar", "rdp-toolbar", "tool-panels", "sidebar", "sidebar-toggle"} {
@@ -200,7 +207,7 @@ func (m *Mod) toolbarPointer(event scene.InputEvent) bool {
 		m.hideToolbarTooltip()
 		return false // pointer() still releases any remote button held before the dialog.
 	}
-	if m.window.IsSession() && event.Kind == scene.InputEventPress && event.Button == input.MouseLeft {
+	if m.window.IsSession() && !m.displayPickerOpen() && event.Kind == scene.InputEventPress && event.Button == input.MouseLeft {
 		handle, _ := m.node("rdp-drag").Bounds()
 		if containsPoint(handle, event.X, event.Y) {
 			m.releaseDesktopInput()

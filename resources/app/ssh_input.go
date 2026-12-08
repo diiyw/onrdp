@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"image"
 	"strings"
 
@@ -11,18 +10,26 @@ import (
 	"onrdp/internal/rdpclient"
 )
 
-func (m *Mod) sshSelectionPoint(x, y float32, clamp bool) (image.Point, bool) {
+func (m *Mod) sshGridPosition(x, y float32) (float32, float32, bool) {
 	bounds, ok := m.node("rdp-frame").Bounds()
 	if !ok {
-		return image.Point{}, false
+		return 0, 0, false
 	}
 	scale, offsetX, offsetY, ok := fitSessionFrame(bounds, m.frame.width, m.frame.height)
+	if !ok {
+		return 0, 0, false
+	}
+	x = ((x-bounds.X-offsetX)/scale - sshPadding) / sshCellWidth
+	y = ((y-bounds.Y-offsetY)/scale - sshPadding) / sshCellHeight
+	return x, y, true
+}
+
+func (m *Mod) sshSelectionPoint(x, y float32, clamp bool) (image.Point, bool) {
+	x, y, ok := m.sshGridPosition(x, y)
 	if !ok {
 		return image.Point{}, false
 	}
 	s := m.ssh
-	x = ((x-bounds.X-offsetX)/scale - sshPadding) / sshCellWidth
-	y = ((y-bounds.Y-offsetY)/scale - sshPadding) / sshCellHeight
 	if !clamp && (x < 0 || y < 0 || x >= float32(s.Width()) || y >= float32(s.Height())) {
 		return image.Point{}, false
 	}
@@ -80,6 +87,13 @@ func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
 	}
 	switch event.Kind {
 	case scene.InputEventWheel:
+		if len(s.mouseModes) > 0 && s.offset == 0 && !selection.dragging {
+			x, y, ok := m.sshGridPosition(event.X, event.Y)
+			if ok && x >= 0 && y >= 0 && x < float32(s.Width()) && y < float32(s.Height()) {
+				s.sendMouseWheel(int(x), int(y), event.WheelY)
+			}
+			return
+		}
 		if s.IsAltScreen() {
 			return
 		}
@@ -105,10 +119,24 @@ func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
 	}
 }
 
+func (s *sshTerminal) sendMouseWheel(x, y int, delta float32) {
+	delta += s.mouseWheel
+	steps := int(delta)
+	s.mouseWheel = delta - float32(steps)
+	button := vt.MouseWheelUp
+	if steps < 0 {
+		button = vt.MouseWheelDown
+		steps = -steps
+	}
+	// Bound bursts from trackpads so one frame cannot fill the SSH input queue.
+	for range min(steps, 20) {
+		s.SendMouse(vt.MouseWheel{X: x, Y: y, Button: button})
+	}
+}
+
 func (m *Mod) openSSHCopyMenu(x, y float32) {
-	shell, ok := m.node("shell").Bounds()
 	stage, visible := m.node("rdp-stage").Bounds()
-	if !ok || !visible || !containsPoint(stage, x, y) {
+	if !visible || !containsPoint(stage, x, y) {
 		return
 	}
 	selection := m.ssh.selection
@@ -119,14 +147,11 @@ func (m *Mod) openSSHCopyMenu(x, y float32) {
 	}
 	m.hide("ssh-copy", !canCopy)
 	m.hide("ssh-paste", !canPaste)
-	const width = 144
-	height := float32(38)
+	rows := 1
 	if canCopy && canPaste {
-		height += 28
+		rows++
 	}
-	left := max(0, min(x-shell.X, shell.Width-width))
-	top := max(0, min(y-shell.Y, shell.Height-height))
-	m.node("ssh-copy-menu").SetAttribute("style", fmt.Sprintf("left:%.2fpx;top:%.2fpx", left, top))
+	m.placePopup("ssh-copy-menu", popupPoint{x, y}, compactMenuWidth, menuHeight(rows))
 	m.hide("ssh-copy-menu", false)
 	m.sshCopyMenu = true
 }
@@ -177,7 +202,7 @@ var sshKeys = map[input.KeyCode]rune{
 }
 
 func (m *Mod) sshKeys(state *input.State) bool {
-	if m.ssh == nil || m.confirm != "" || m.picker != nil || m.status.State != rdpclient.StateConnected {
+	if m.ssh == nil || m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil || m.status.State != rdpclient.StateConnected {
 		return true
 	}
 	s := m.ssh

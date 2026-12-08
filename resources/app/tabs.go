@@ -3,14 +3,22 @@ package app
 import (
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 )
+
+type tabCloseMenu struct {
+	tab     *connectionTab
+	display scrcpy.Display
+	focus   bool
+}
 
 func (m *Mod) tabFor(hostID string) *connectionTab {
 	for _, tab := range m.tabs {
@@ -140,6 +148,9 @@ func (m *Mod) activateTab(tab *connectionTab) {
 	}
 	m.releaseDesktopInput()
 	m.useTab(tab)
+	if tab.ssh != nil {
+		tab.ssh.cursorBlinkAt = time.Time{}
+	}
 	m.selectLibraryHost(tab.selected)
 	m.route("rdp")
 	m.revealTab = true
@@ -175,10 +186,53 @@ func (tab *connectionTab) close() {
 	}
 }
 
+func (m *Mod) openTabCloseMenu(c *module.Context, tab *connectionTab) {
+	m.releaseDesktopInput()
+	m.hideToolbarTooltip()
+	display, _ := displayByID(tab.mirror.displays, tab.mirror.display)
+	display.ID = tab.mirror.display
+	m.tabCloseMenu = &tabCloseMenu{tab: tab, display: display, focus: true}
+
+	m.placePopup("tab-close-menu", m.popupAnchor(c, "close:"+tab.selected), compactMenuWidth, menuHeight(2))
+	m.hide("tab-close-dismiss", false)
+	m.hide("tab-close-menu", false)
+}
+
+func (m *Mod) dismissTabCloseMenu() {
+	if m.tabCloseMenu != nil {
+		m.tabCloseMenu = nil
+		m.hide("tab-close-dismiss", true)
+		m.hide("tab-close-menu", true)
+	}
+}
+
+func (m *Mod) exitTabApp(menu *tabCloseMenu) {
+	tab := menu.tab
+	mirror := tab.mirror
+	if mirror == nil || mirror.display != menu.display.ID {
+		m.showToast(m.tr("当前应用已切换"))
+		return
+	}
+	current, _ := displayByID(mirror.displays, mirror.display)
+	if current.App != menu.display.App || current.TaskID != menu.display.TaskID {
+		m.showToast(m.tr("当前应用已切换"))
+		return
+	}
+	if tab != m.connectionTab {
+		m.activateTab(tab)
+	}
+	if !m.closeAndroidAppScreen() {
+		m.showToast(m.tr("无法识别可单独关闭的应用任务"))
+	}
+}
+
 func (m *Mod) closeTab(id string) {
 	tab := m.tabFor(id)
 	if tab == nil {
 		return
+	}
+	if m.tabCloseMenu != nil && m.tabCloseMenu.tab == tab {
+		m.dismissTabCloseMenu()
 	}
 	i := slices.Index(m.tabs, tab)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
@@ -236,7 +290,7 @@ func (m *Mod) configureWindowControls(osName string) {
 }
 
 func (m *Mod) titleDragRegion(x, y float64) bool {
-	if m.confirm != "" || m.picker != nil {
+	if m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil {
 		return false
 	}
 	rect, ok := m.node("title-drag").Bounds()
