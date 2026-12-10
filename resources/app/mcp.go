@@ -391,7 +391,7 @@ func (s *sshTerminal) sendMCPKeyboard(text string, keys []input.KeyCode) error {
 	if text != "" {
 		s.SendText(strings.ReplaceAll(text, "\n", "\r"))
 	} else {
-		s.SendKey(event)
+		s.sendKey(event)
 	}
 	if s.wake != nil {
 		s.wake()

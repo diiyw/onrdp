@@ -12,6 +12,11 @@
 #endif
 
 #include <freerdp/freerdp.h>
+#include <freerdp/transport_io.h>
+#include <winpr/winsock.h>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#endif
 #include <freerdp/client.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/channels.h>
@@ -29,6 +34,7 @@
 #include <winpr/clipboard.h>
 
 extern void goRDPFrame(uintptr_t, void*, int, int, int, int, int, int, int);
+extern int goRDPDial(uintptr_t, char*, int);
 extern void goRDPReady(uintptr_t);
 extern int goRDPInput(uintptr_t, onrdp_context*);
 extern void goRDPClipboard(uintptr_t, void*, int);
@@ -309,10 +315,33 @@ static BOOL use_hardware_decode(int color_depth, int enabled) {
             strstr(config, " WITH_FFMPEG_HWACCEL=ON "));
 }
 
+int onrdp_loopback_socket(int port, int* peer_port) {
+    SOCKET fd = _socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) return -1;
+    struct sockaddr_in addr = { 0 };
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    int size = sizeof(addr);
+    if (fd > INT_MAX || _connect(fd, (struct sockaddr*)&addr, size) != 0 ||
+        _getsockname(fd, (struct sockaddr*)&addr, &size) != 0) {
+        closesocket(fd);
+        return -1;
+    }
+    *peer_port = ntohs(addr.sin_port);
+    return (int)fd;
+}
+
+void onrdp_close_socket(int fd) { closesocket((SOCKET)fd); }
+
+static int dial_forwarded(rdpContext* base, rdpSettings* settings, const char* host, int port, DWORD timeout) {
+    return goRDPDial(((onrdp_context*)base)->handle, (char*)host, port);
+}
+
 onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     const char* user, const char* password, const char* domain,
     int width, int height, int clipboard, int console, int color_depth, int reduced_effects,
-    int hardware_decode) {
+    int hardware_decode, int forwarded) {
     freerdp* instance = freerdp_new();
     if (!instance) return NULL;
     instance->ContextSize = sizeof(onrdp_context);
@@ -331,6 +360,16 @@ onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     rdpSettings* s = ctx->base.settings;
     const BOOL gfx = use_hardware_decode(color_depth, hardware_decode);
 #define SET(kind, name, value) if (!freerdp_settings_set_##kind(s, FreeRDP_##name, value)) goto fail
+    if (forwarded) {
+        const rdpTransportIo* defaults = freerdp_get_io_callbacks(&ctx->base);
+        if (!defaults) goto fail;
+        rdpTransportIo io = *defaults;
+        io.TCPConnect = dial_forwarded;
+        if (!freerdp_set_io_callbacks(&ctx->base, &io)) goto fail;
+        SET(uint32, ProxyType, PROXY_TYPE_IGNORE);
+        /* An SSH direct-tcpip channel cannot carry a separate RDP UDP transport. */
+        SET(bool, SupportMultitransport, FALSE);
+    }
     SET(string, ServerHostname, host);
     SET(uint32, ServerPort, port);
     SET(string, Username, user);

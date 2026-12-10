@@ -201,23 +201,78 @@ var sshKeys = map[input.KeyCode]rune{
 	input.KeyInsert: vt.KeyInsert, input.KeyDelete: vt.KeyDelete,
 }
 
+func (s *sshTerminal) sendKey(event vt.KeyPressEvent) {
+	// vt encodes Home and End in normal cursor mode even after DECCKM is set.
+	if s.appCursorKeys {
+		switch event {
+		case vt.KeyPressEvent{Code: vt.KeyHome}:
+			s.SendText("\x1bOH")
+			return
+		case vt.KeyPressEvent{Code: vt.KeyEnd}:
+			s.SendText("\x1bOF")
+			return
+		}
+	}
+	s.Emulator.SendKey(event)
+}
+
+type sshKeyPress struct {
+	key  input.KeyCode
+	mods input.Modifiers
+}
+
+func (m *Mod) recordSSHKey(key input.KeyCode, state *input.State) {
+	if m.page != "rdp" || m.ssh == nil || m.confirm != "" || m.picker != nil ||
+		m.status.State != rdpclient.StateConnected || state.Composing() {
+		return
+	}
+	var mods input.Modifiers
+	if state.KeyHeld(input.KeyLeftControl) || state.KeyHeld(input.KeyRightControl) {
+		mods |= input.ModifierControl
+	}
+	if state.KeyHeld(input.KeyLeftSuper) || state.KeyHeld(input.KeyRightSuper) {
+		mods |= input.ModifierSuper
+	}
+	if state.KeyHeld(input.KeyLeftShift) || state.KeyHeld(input.KeyRightShift) {
+		mods |= input.ModifierShift
+	}
+	if state.KeyHeld(input.KeyLeftAlt) || state.KeyHeld(input.KeyRightAlt) {
+		mods |= input.ModifierAlt
+	}
+	m.ssh.keyPresses = append(m.ssh.keyPresses, sshKeyPress{key, mods})
+}
+
 func (m *Mod) sshKeys(state *input.State) bool {
-	if m.ssh == nil || m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil || m.status.State != rdpclient.StateConnected {
+	s := m.ssh
+	if s == nil {
 		return true
 	}
-	s := m.ssh
-	for _, key := range rdpclient.Keycodes() {
-		if !state.KeyPressed(key) || state.KeyPressedDuringComposition(key) {
-			continue
+	presses := s.keyPresses
+	s.keyPresses = s.keyPresses[:0]
+	if m.confirm != "" || m.picker != nil || m.status.State != rdpclient.StateConnected {
+		return true
+	}
+	// Clicking the terminal can clear the input control until the module
+	// restores focus later in this frame, after native dispatch has run.
+	if len(presses) == 0 {
+		for _, key := range rdpclient.Keycodes() {
+			if state.KeyPressed(key) && !state.KeyPressedDuringComposition(key) {
+				presses = append(presses, sshKeyPress{key, state.KeyModifiers(key)})
+			}
 		}
-		mods := state.KeyModifiers(key)
+	}
+	skipText := false
+	for _, press := range presses {
+		key, mods := press.key, press.mods
 		if key == input.KeyC && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
-			m.copySSHSelection()
+			if state.KeyPressed(key) {
+				m.copySSHSelection()
+			}
 			return true
 		}
 		if key == input.KeyEscape && m.sshCopyMenu {
 			m.closeSSHCopyMenu()
-			return true
+			continue
 		}
 		if mods == input.ModifierShift && !s.IsAltScreen() && (key == input.KeyPageUp || key == input.KeyPageDown) {
 			m.closeSSHCopyMenu()
@@ -226,10 +281,12 @@ func (m *Mod) sshKeys(state *input.State) bool {
 				lines = -lines
 			}
 			s.scroll(lines)
-			return true
+			continue
 		}
 		if key == input.KeyV && (mods == input.ModifierControl|input.ModifierShift || mods == input.ModifierSuper) {
-			m.pasteSSHClipboard()
+			if state.KeyPressed(key) {
+				m.pasteSSHClipboard()
+			}
 			return true
 		}
 		event := vt.KeyPressEvent{Code: sshKeys[key]}
@@ -246,11 +303,14 @@ func (m *Mod) sshKeys(state *input.State) bool {
 			m.closeSSHCopyMenu()
 			s.clearSelection()
 			s.offset, s.repaint = 0, true
-			s.SendKey(event)
+			s.sendKey(event)
 			if event.Mod == vt.ModCtrl {
-				return true
+				skipText = true
 			}
 		}
+	}
+	if skipText {
+		return true
 	}
 	for _, edit := range state.TextEdits() {
 		if edit.DuringComposition {

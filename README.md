@@ -38,6 +38,12 @@ If your installer is missing from the release, sign in to GitHub and check **Art
 2. Give the host a name and enter the connection details below. You can also assign it to a group.
 3. Click **Save**, then double-click the newly added host in the list to connect.
 
+### Connect through an SSH jump host
+
+When adding or editing an RDP, VNC or SSH host, select **Use an SSH jump host**. Enter the jump host's address, SSH port (default `22`), username and password or private key path. Enter the passphrase if the key is encrypted. To reuse a saved SSH host, right-click the jump host address or click the arrow beside it. You can edit the copied address and credentials before saving. Use the target's address as seen from the jump host and enter the target's own login credentials.
+
+On first connection, verify the jump host's SHA-256 fingerprint. An SSH target has a separate fingerprint to verify. The jump host's SSH server must allow TCP forwarding to the target port.
+
 ### Connect to Windows with RDP
 
 1. On the remote PC, turn on Remote Desktop under **Settings → System → Remote Desktop** and make sure your Windows account has permission to connect. Windows Home supports outgoing RDP connections only. [Microsoft's Remote Desktop setup guide](https://learn.microsoft.com/windows-server/remote/remote-desktop-services/remotepc/remote-desktop-allow-access)
@@ -96,16 +102,16 @@ RustDesk supports single-display streaming and keyboard and mouse control. RustD
 - Double-click a host to open its connection tab. Each tab shows its host’s initial on a colored badge. Click the tab to switch, or hover over it and click × on the right to disconnect. Other tabs stay connected. Closing the main window ends all connections.
 - Select **Full screen** on a session toolbar to move that tab into its own window. The main window stays available for the host list and other tabs. Use the handle to move the floating toolbar, or select **Windowed** to return the live session to the tab strip. On macOS, move the pointer to the top of the screen to reveal the system window controls. Pressing `Esc` quits OnRDP and ends all connections.
 - A focused **RDP** or **RustDesk** session sends keyboard and mouse events to the remote desktop while the pointer is over the image. Typing uses the remote desktop’s layout and input method. Move the pointer onto the toolbar at the right of the tab strip, into the margins, or outside the window to resume local control. Use the toolbar to send remote shortcuts. On macOS, shortcuts reserved by the system, such as `Command+Tab`, stay local. On Wayland, shortcut capture depends on the compositor allowing XWayland keyboard grabs.
-- **Android** mirroring follows the active display by default. Use **Switch display** in the toolbar to keep mirroring a specific display. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. Audio plays on the Android device.
+- **Android** host tabs open the built-in screen. Apps running on separate displays appear in the toolbar with their icons and names. Click an app tab to switch to it. The × on an app tab closes that app immediately. The × on the host tab disconnects the device. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. Audio plays on the Android device.
 - In **Settings**, change the theme or language and manage automatic reconnection and clipboard sync. OnRDP stores hosts and credentials in the local encrypted vault.
 
 ## OnRDP relay service
 
-1. On the relay machine, open **Settings → Relay service**, choose a listen address and port, then select **Start relay service**. The default is TCP port `8766` on all IPv4 interfaces. Select **Connection key** and copy the key.
+1. On the relay machine, open **Settings → Relay service**, choose a listen address and port, then select **Start relay service**. The default is QUIC on UDP port `8766` on all IPv4 interfaces. Allow the configured UDP port in the firewall and use UDP for any port forwarding. Select **Connection key** and copy the key.
 2. On the other device, select **Relay** in the OnRDP sidebar. Enter the relay machine's reachable IP address or hostname and port, paste the key, and select **Connect**.
 3. The sidebar shows the relay's saved hosts and groups. Double-click a host to open it in a tab on the current device. Use **Home** in the title bar to return to your local hosts.
 
-The connection key grants access to the relay's full shared host list. OnRDP encrypts session data and uses the saved login credentials on the relay machine. Relayed Android sessions open the device's main display. Stopping the relay closes its sessions.
+Upgrade OnRDP on both devices to use QUIC. Existing relay addresses and connection keys still work after the upgrade. The connection key grants access to the relay's full shared host list. OnRDP encrypts session data and uses the saved login credentials on the relay machine. In a relayed Android session, the local toolbar shows apps running on separate displays. Select an app tab to switch to it, or select the host tab to return to the main display. Both devices need a version that supports relayed app tabs. Stopping the relay closes its sessions.
 
 ## MCP
 

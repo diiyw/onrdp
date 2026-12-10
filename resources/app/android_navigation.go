@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"onrdp/internal/rdpclient"
 	"onrdp/internal/scrcpy"
 )
 
@@ -18,54 +17,40 @@ func displayByID(displays []scrcpy.Display, id int) (scrcpy.Display, bool) {
 	return scrcpy.Display{}, false
 }
 
-// Close the Android task and return its tab to the device’s main display.
-func (m *Mod) closeAndroidAppScreen() bool {
-	mirror := m.mirror
-	if mirror == nil {
-		return false
-	}
-	if mirror.exitResult != nil || (mirror.returningHome && m.status.State == rdpclient.StateConnecting) {
-		return true
-	}
-	if mirror.display == 0 || m.status.State != rdpclient.StateConnected || mirror.run == nil ||
-		mirror.run.display != mirror.display || mirror.run.cancelledForSwitch {
-		return false
-	}
-	current, _ := displayByID(mirror.displays, mirror.display)
-	if current.Home || (current.TasksKnown && current.App == "") {
-		return false
-	}
-	if current.TaskID == 0 {
-		m.showToast(m.tr("无法识别可单独关闭的应用任务"))
-		m.refreshDisplays()
-		return true
+type androidAppExit struct {
+	target scrcpy.Display
+	result chan error
+	cancel context.CancelFunc
+}
+
+func (mirror *androidMirror) closeApp(target scrcpy.Display, wake func()) {
+	if mirror == nil || target.ID == 0 || target.TaskID <= 0 || target.App == "" || mirror.exits[target.ID] != nil {
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	result := make(chan error, 1)
-	mirror.cancelExit, mirror.exitResult, mirror.exitRun = cancel, result, mirror.run
-	wake := m.target.wake
+	exit := &androidAppExit{target: target, result: make(chan error, 1), cancel: cancel}
+	if mirror.exits == nil {
+		mirror.exits = make(map[int]*androidAppExit)
+	}
+	mirror.exits[target.ID] = exit
+	mirror.exitError = nil
 	mirror.scans.Go(func() {
 		defer cancel()
-		result <- mirror.tools.ExitApp(ctx, mirror.host.Address, current)
+		exit.result <- mirror.tools.ExitApp(ctx, mirror.host.Address, target)
 		wake()
 	})
-	return true
 }
 
 func (mirror *androidMirror) previousDisplay() int {
 	for _, id := range slices.Backward(mirror.history) {
-		if _, ok := displayByID(mirror.displays, id); ok {
+		if d, ok := displayByID(mirror.displays, id); ok && (id == 0 || d.App != "") {
 			return id
 		}
 	}
 	return 0
 }
 
-func (m *Mod) switchAndroidDisplay(id int) {
-	mirror := m.mirror
-	if id == mirror.display {
-		return
-	}
+func (mirror *androidMirror) setDisplay(id int) {
 	if i := slices.Index(mirror.history, id); i >= 0 {
 		mirror.history = mirror.history[:i]
 	} else {
@@ -74,24 +59,48 @@ func (m *Mod) switchAndroidDisplay(id int) {
 	mirror.display = id
 	mirror.retries = 0
 	mirror.retryAfter = time.Time{}
+	mirror.tabsRevision++
+}
+
+func (m *Mod) switchAndroidDisplay(id int) {
+	if id == m.mirror.display {
+		return
+	}
+	m.releaseDesktopInput()
+	m.mirror.setDisplay(id)
 	m.restartMirror()
+	m.renderDisplays()
+	m.listDirty, m.dirty = true, true
+	m.revealTab = true
 }
 
 func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 	before := mirror.displays
+	// A transient task-list failure still returns display IDs. Keep their last
+	// known tabs until Android reports which apps are running again.
+	for i, d := range displays {
+		if !d.TasksKnown && d.App == "" {
+			if old, ok := displayByID(before, d.ID); ok {
+				displays[i].App, displays[i].TaskID, displays[i].Home = old.App, old.TaskID, old.Home
+			}
+		}
+	}
 	mirror.displays = displays
 	first := !mirror.indexed
 	mirror.indexed = true
 	current, exists := displayByID(displays, mirror.display)
 	old, _ := displayByID(before, mirror.display)
-	focused := slices.IndexFunc(displays, func(d scrcpy.Display) bool { return d.Focused })
-	focusChanged := focused >= 0 && (first || mirror.lastFocus != displays[focused].ID)
+	focused := slices.IndexFunc(displays, func(d scrcpy.Display) bool { return d.Focused && (d.ID == 0 || d.App != "") })
+	focusChanged := focused >= 0 && mirror.lastFocus != displays[focused].ID
 	if focused >= 0 {
 		mirror.lastFocus = displays[focused].ID
 	} else if first {
 		mirror.lastFocus = -1
 	}
-	if mirror.pinned && exists {
+	if first {
+		return 0
+	}
+	if mirror.pinned && exists && (current.ID == 0 || current.App != "") {
 		return mirror.display
 	}
 	mirror.pinned = false
@@ -102,9 +111,6 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 			return d.ID
 		}
 	}
-	if first {
-		return mirror.display
-	}
 	// An injected launcher tap can leave global input focus on the launcher
 	// even after the emulator opens the app on a separate display.
 	for _, d := range slices.Backward(displays) {
@@ -112,7 +118,7 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 			continue
 		}
 		old, exists := displayByID(before, d.ID)
-		newDisplay := !exists && (d.App != "" || (!d.TasksKnown && focused < 0))
+		newDisplay := !exists && d.App != ""
 		openedApp := exists && old.TasksKnown && old.App == "" && d.App != ""
 		if newDisplay || openedApp {
 			return d.ID
@@ -124,69 +130,65 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 	return mirror.display
 }
 
-func (m *Mod) syncDisplayNavigation() {
-	mirror := m.mirror
-	select {
-	case err := <-mirror.exitResult:
-		run := mirror.exitRun
-		mirror.exitResult, mirror.cancelExit, mirror.exitRun = nil, nil, nil
-		if run == mirror.run && !run.cancelledForSwitch {
-			if err != nil {
-				m.toast(err)
-			} else {
-				mirror.pinned = false
-				mirror.returningHome = true
-				m.switchAndroidDisplay(0)
+func (mirror *androidMirror) finishAppExit(target scrcpy.Display, err error) {
+	mirror.exitError = err
+	mirror.tabsRevision++
+	if err == nil {
+		// Discard snapshots taken before removal so a closed tab cannot reappear.
+		if mirror.cancelScan != nil {
+			mirror.cancelScan()
+			mirror.scan, mirror.cancelScan = nil, nil
+		}
+		// Launcher-tap detection may still be reading the previous slice.
+		mirror.displays = slices.Clone(mirror.displays)
+		for i, d := range mirror.displays {
+			if d.ID == target.ID && d.TaskID == target.TaskID && d.App == target.App {
+				mirror.displays[i].App, mirror.displays[i].TaskID = "", 0
+				break
 			}
 		}
-		m.refreshDisplays()
-	default:
-		if mirror.exitResult != nil {
-			// Removing the task may change focus before adb returns.
-			return
+		mirror.pinned = true
+	}
+}
+
+// Advance task discovery independently of video frames. The owner switches the
+// stream after consuming the result on its own session thread.
+func (mirror *androidMirror) pollDisplays(wake func()) int {
+	next := mirror.display
+	for id, exit := range mirror.exits {
+		select {
+		case err := <-exit.result:
+			delete(mirror.exits, id)
+			mirror.finishAppExit(exit.target, err)
+			if err == nil && next == id {
+				next = 0
+			}
+			mirror.refreshDisplays(wake)
+		default:
 		}
+	}
+	if len(mirror.exits) > 0 || next != mirror.display {
+		return next
 	}
 	select {
 	case result := <-mirror.scan:
 		mirror.scan, mirror.cancelScan = nil, nil
 		if result.display != mirror.display {
-			m.refreshDisplays()
-			return
+			mirror.refreshDisplays(wake)
+			return next
 		}
-		oldMessage := mirror.message
 		if result.err == nil {
-			changed := !slices.Equal(mirror.displays, result.displays)
-			next := mirror.updateDisplays(result.displays)
-			if mirror.returningHome {
-				// Adopt the post-exit focus as the new baseline. Android may
-				// briefly focus another open app when its sibling disappears.
-				next = 0
-				mirror.returningHome = m.status.State != rdpclient.StateConnected
+			before := mirror.displays
+			next = mirror.updateDisplays(result.displays)
+			if !slices.Equal(before, mirror.displays) {
+				mirror.tabsRevision++
 			}
-			if m.status.State == rdpclient.StateConnected {
-				mirror.message = ""
-			}
-			m.switchAndroidDisplay(next)
-			if changed || oldMessage != mirror.message {
-				m.renderDisplays()
-				m.renderToolbar()
-			}
-		} else if m.status.State == rdpclient.StateConnected {
-			mirror.message = m.tr("无法读取显示屏列表")
-			if oldMessage != mirror.message {
-				m.renderDisplays()
-			}
-		}
-		if !mirror.retryAfter.IsZero() && !time.Now().Before(mirror.retryAfter) {
-			m.startMirrorRun()
 		}
 		mirror.nextScan = time.Now().Add(time.Second)
-		if m.host.WakeAt != nil {
-			m.host.WakeAt(mirror.nextScan)
-		}
 	default:
+		if !mirror.nextScan.IsZero() && !time.Now().Before(mirror.nextScan) {
+			mirror.refreshDisplays(wake)
+		}
 	}
-	if !mirror.nextScan.IsZero() && !time.Now().Before(mirror.nextScan) {
-		m.refreshDisplays()
-	}
+	return next
 }

@@ -421,6 +421,113 @@ func TestSSHSelectAndCopy(t *testing.T) {
 	}
 }
 
+func TestSSHHeldKeys(t *testing.T) {
+	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	tab := &connectionTab{frame: &frameTexture{}}
+	m.tabs = append(m.tabs, tab)
+	m.activateTab(tab)
+	inputs := make(chan (<-chan []byte), 1)
+	m.startSSHTerminal(store.Host{}, func(ctx context.Context, _ *sshTerminal, _ image.Point, in <-chan []byte) error {
+		inputs <- in
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	in := <-inputs
+	tab.status.State = rdpclient.StateConnected
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.SyncScopes()
+	if err := ui.SyncHTMLSystem("").Run(world); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.focusSessionInput(c); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := world.GetResource[*input.State]()
+	send := func(event input.Event) {
+		state.ApplyEvent(event)
+		platform.DispatchTextInputKey(world, &input.Dispatch{Event: event})
+	}
+	frame := func() {
+		t.Helper()
+		if err := ui.UpdateSystem("").Run(world); err != nil {
+			t.Fatal(err)
+		}
+		state.EndFrame()
+	}
+	down := func(key input.KeyCode) { send(input.Event{Kind: input.EventKeyDown, Key: key}) }
+	up := func(key input.KeyCode) { send(input.Event{Kind: input.EventKeyUp, Key: key}) }
+	down(input.KeyLeft)
+	frame()
+	down(input.KeyLeft)
+	down(input.KeyLeft)
+	up(input.KeyLeft)
+	frame()
+	frame() // An idle frame after release must not send another escape sequence.
+	down(input.KeyLeftControl)
+	down(input.KeyB)
+	frame()
+	down(input.KeyB)
+	up(input.KeyLeftControl)
+	up(input.KeyB)
+	frame()
+	for range 3 {
+		down(input.KeyA)
+		send(input.Event{Kind: input.EventTextInput, Text: "a"})
+	}
+	up(input.KeyA)
+	for range 2 {
+		down(input.KeyBackspace)
+		send(input.Event{Kind: input.EventTextCommand, Command: input.TextCommandBackspace})
+	}
+	up(input.KeyBackspace)
+	frame()
+	send(input.Event{Kind: input.EventTextComposition, Composition: input.TextComposition{Active: true, Text: "ni"}})
+	down(input.KeyLeft)
+	down(input.KeyLeft)
+	up(input.KeyLeft)
+	send(input.Event{Kind: input.EventTextInput, Text: "你"})
+	frame()
+
+	expect := func(want string) {
+		t.Helper()
+		tab.ssh.SendText("marker")
+		var got strings.Builder
+		deadline := time.After(time.Second)
+		for {
+			select {
+			case b := <-in:
+				if string(b) == "marker" {
+					if got.String() != want {
+						t.Fatalf("SSH input = %q, want %q", got.String(), want)
+					}
+					return
+				}
+				got.Write(b)
+			case <-deadline:
+				t.Fatalf("SSH input did not reach marker, got %q", got.String())
+			}
+		}
+	}
+	expect("\x1b[D\x1b[D\x1b[D\x02\x02aaa\x7f\x7f你")
+
+	for _, tc := range []struct{ output, want string }{
+		{"", "\x1b[H\x1b[F"},
+		{"\x1b[?1h", "\x1bOH\x1bOF"},
+		{"\x1b[?1l", "\x1b[H\x1b[F"},
+		{"\x1b[?1h\x1bc", "\x1b[H\x1b[F"},
+	} {
+		tab.ssh.writeOutput([]byte(tc.output))
+		down(input.KeyHome)
+		up(input.KeyHome)
+		down(input.KeyEnd)
+		up(input.KeyEnd)
+		frame()
+		expect(tc.want)
+	}
+}
+
 func TestSSHMouseWheelFollowsMouseReporting(t *testing.T) {
 	c, m, runtime := mountRuntimeSize(t, 1024, 700)
 	tab := &connectionTab{frame: &frameTexture{}}

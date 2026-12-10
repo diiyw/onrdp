@@ -18,7 +18,7 @@ type sshAuthenticatorSource struct {
 	label string
 }
 
-func sshAuthenticatorLabel(h store.Host) string {
+func sshHostLabel(h store.Host) string {
 	return h.Name + " · " + h.User + "@" + h.Endpoint()
 }
 
@@ -87,7 +87,7 @@ func (m *Mod) toggleSSHCredentialPicker(picker string) {
 	} else {
 		choices := savedSSHAuthenticatorHosts(hosts)
 		for _, h := range choices {
-			m.appendFormPickerChoice(list, "ssh-authenticator-source:"+h.ID, sshAuthenticatorLabel(h))
+			m.appendFormPickerChoice(list, "ssh-authenticator-source:"+h.ID, sshHostLabel(h))
 		}
 		count = len(choices)
 	}
@@ -128,6 +128,6 @@ func (m *Mod) chooseSSHAuthenticator(c *module.Context, id string) {
 		return
 	}
 	m.clearSSHAuthenticatorDraft(c)
-	m.sshAuthenticatorReuse = sshAuthenticatorSource{ref: host.SSHAuthenticator, label: sshAuthenticatorLabel(host)}
+	m.sshAuthenticatorReuse = sshAuthenticatorSource{ref: host.SSHAuthenticator, label: sshHostLabel(host)}
 	m.renderSSHAuthenticator()
 }

@@ -240,6 +240,8 @@ func (m *Mod) disconnectRelay(c *module.Context) {
 }
 
 func (m *Mod) startRelaySession(h *relayHost) {
+	prompt := &jumpKeyPrompt{wake: m.target.wake}
+	m.jumpPrompt = prompt
 	m.releaseDesktopInput()
 	if h.host.Protocol == store.SSH {
 		m.startSSHTerminal(h.host, func(ctx context.Context, s *sshTerminal, _ image.Point, input <-chan []byte) error {
@@ -247,13 +249,20 @@ func (m *Mod) startRelaySession(h *relayHost) {
 			defer cancel()
 			stop := context.AfterFunc(h.conn.ctx, cancel)
 			defer stop()
-			return runRelaySSH(ctx, h.conn, h.id, s, input)
+			return runRelaySSH(ctx, h.conn, h.id, s, input, prompt)
 		})
 	} else {
 		if m.client != nil {
 			m.client.Close()
 		}
-		m.client = openRelayDesktop(h.conn.ctx, h.conn.peer, h.id, m.target.wake)
+		client := openRelayDesktop(h.conn.ctx, h.conn.peer, h.id, m.target.wake, prompt)
+		m.client = client
+		if h.host.Protocol == store.Android {
+			m.relayTabs = nil
+			m.listDirty = true
+			m.renderToolbar()
+			client.send(relay.Input{Kind: "android-tabs"})
+		}
 		m.showConnecting(0, 0)
 	}
 }

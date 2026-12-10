@@ -2,9 +2,7 @@ package app
 
 import (
 	"context"
-	"errors"
 	"image"
-	"os"
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
@@ -16,13 +14,13 @@ import (
 func serveRelaySSH(parent context.Context, conn *relay.Conn, h store.Host, keyDir string, settings store.Settings) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	defer conn.Close()
 
 	events := make(chan relay.Input, 32)
 	inputs := make(chan []byte, 32)
 	resize := make(chan image.Point, 1)
 	answers := make(chan []string, 1)
 	trust := make(chan bool, 1)
+	jumpTrust := make(chan bool, 1)
 	go readRelayInputs(ctx, conn, events, cancel)
 	go func() {
 		for {
@@ -44,9 +42,13 @@ func serveRelaySSH(parent context.Context, conn *relay.Conn, h store.Host, keyDi
 					default:
 					}
 					resize <- size
-				case "trust":
+				case "trust", "jump-trust":
+					replies := trust
+					if event.Kind == "jump-trust" {
+						replies = jumpTrust
+					}
 					select {
-					case trust <- event.Down:
+					case replies <- event.Down:
 					default:
 					}
 				case "answers":
@@ -71,6 +73,7 @@ func serveRelaySSH(parent context.Context, conn *relay.Conn, h store.Host, keyDi
 	})
 	autoSubmit := h.SSHAutoSubmit && h.SSHAuthenticator != ""
 	cfg := sshclient.Config{Endpoint: h.Endpoint(), User: h.User, Password: h.Password, KeyPath: h.SSHKeyPath}
+	cfg.Dial = relayJumpDialer(h.SSHJump, keyDir, conn, jumpTrust)
 	cfg.Challenge = func(name, instruction string, prompts []string, echoes []bool) ([]string, error) {
 		if len(prompts) == 0 {
 			return nil, nil
@@ -107,11 +110,6 @@ func serveRelaySSH(parent context.Context, conn *relay.Conn, h store.Host, keyDi
 			}
 		},
 	})
-	var fileErr *os.PathError
-	if errors.As(err, &fileErr) {
-		// Keep local private key and host-key storage paths on the relay.
-		err = fileErr.Err
-	}
 	_ = sendRelayClosed(conn, err)
 }
 
@@ -128,7 +126,8 @@ func (o relayTerminalOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runRelaySSH(ctx context.Context, server *relayConnection, id string, s *sshTerminal, input <-chan []byte) error {
+func runRelaySSH(ctx context.Context, server *relayConnection, id string, s *sshTerminal, input <-chan []byte, prompt *jumpKeyPrompt) error {
+	defer prompt.request.Store(nil)
 	conn, err := server.peer.Open(ctx, id)
 	if err != nil {
 		return err
@@ -137,6 +136,7 @@ func runRelaySSH(ctx context.Context, server *relayConnection, id string, s *ssh
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 
+	jumpTrust := make(chan bool, 1)
 	challenges := make(chan *sshChallenge, 1)
 	go func() {
 		defer conn.Close()
@@ -150,6 +150,8 @@ func runRelaySSH(ctx context.Context, server *relayConnection, id string, s *ssh
 				event = relay.Input{Kind: "terminal", Data: data}
 			case size := <-s.resize:
 				event = relay.Input{Kind: "resize", X: size.X, Y: size.Y}
+			case accepted := <-jumpTrust:
+				event = relay.Input{Kind: "jump-trust", Down: accepted}
 			case accepted := <-s.trust:
 				event = relay.Input{Kind: "trust", Down: accepted}
 			case challenge := <-challenges:
@@ -176,6 +178,13 @@ func runRelaySSH(ctx context.Context, server *relayConnection, id string, s *ssh
 			if !s.post(sshEvent{state: rdpclient.StateConnected}) {
 				return ctx.Err()
 			}
+		case update.JumpKey != nil:
+			prompt.publish(*update.JumpKey, func(ok bool) {
+				select {
+				case jumpTrust <- ok:
+				default:
+				}
+			})
 		case update.Fingerprint != "":
 			if !s.post(sshEvent{fingerprint: update.Fingerprint}) {
 				return ctx.Err()

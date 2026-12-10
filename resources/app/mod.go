@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -25,6 +26,7 @@ import (
 )
 
 type connectionTab struct {
+	jumpPrompt         *jumpKeyPrompt
 	detached           *fullscreenSession
 	target             renderTarget
 	badgeColor         string
@@ -39,6 +41,7 @@ type connectionTab struct {
 	ssh                *sshTerminal
 	reconnectRequested bool
 	relayHost          *relayHost
+	relayTabs          *androidTabList
 }
 
 // Mod owns the address book and the shared window displaying the active tab.
@@ -47,7 +50,6 @@ type Mod struct {
 	library               connectionTab
 	tabs                  []*connectionTab
 	resumeTab             *connectionTab
-	tabCloseMenu          *tabCloseMenu
 	libraryHost           string
 	libraryGroup          string
 	picker                *hostPicker
@@ -67,6 +69,8 @@ type Mod struct {
 	root                  module.HTMLNode
 	host                  *module.Host
 	confirm               string
+	shownJumpKey          *jumpKeyRequest
+	jumpEnabled           bool
 	language              string
 	query                 string
 	page                  string
@@ -272,16 +276,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			m.focusHostName = !c.Content().Focus(field)
 		}
 	}
-	if menu := m.tabCloseMenu; menu != nil {
-		if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
-			m.dismissTabCloseMenu()
-		} else if menu.focus {
-			content := c.Content()
-			if button, ok := content.HTMLControl(content.Root(), "tab-exit-app"); ok {
-				menu.focus = !content.Focus(button)
-			}
-		}
-	} else if m.picker != nil {
+	if m.picker != nil {
 		if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
 			m.closeHostPicker()
 		}
@@ -302,14 +297,15 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	// throttle below deliberately does not gate the session flush: a dropped
 	// flush would leave the app idle with a stale picture.
 	if m.page == "rdp" {
-		if m.floatingToolbar.positioned || m.displayPickerOpen() {
+		if m.floatingToolbar.positioned || m.androidTabs() != nil {
 			m.layoutToolbar()
 		}
-		if m.mirror == nil {
+		if !m.isAndroid() {
 			m.syncResolution()
 		}
 		m.updateSessionFrame(c)
 	}
+	m.syncJumpPrompt()
 	m.syncSSHAuthDialog(c)
 	for _, tab := range m.tabs {
 		if tab == m.connectionTab || tab.detached != nil {
@@ -371,6 +367,19 @@ func (m *Mod) syncSession(c *module.Context) {
 		m.dirty = true
 	}
 	status := m.client.Status()
+	if client, ok := m.client.(*relayDesktop); ok && m.isAndroid() {
+		tabs := client.androidTabs()
+		if status.State == rdpclient.StateClosed {
+			tabs = nil
+		}
+		if tabs != m.relayTabs {
+			m.relayTabs = tabs
+			if tabs != nil {
+				m.renderDisplays()
+			}
+			m.listDirty, m.dirty, m.revealTab = true, true, true
+		}
+	}
 	if status.Width != m.status.Width || status.Height != m.status.Height {
 		m.dirty = true
 	}
@@ -419,7 +428,6 @@ func (m *Mod) statusText(status rdpclient.Snapshot) string {
 
 func (m *Mod) route(page string) {
 	m.closeHostPicker()
-	m.dismissTabCloseMenu()
 	m.setHostGroupPicker(false)
 	m.setSSHCredentialPicker("")
 	m.setSidebarAddMenu(false)
@@ -514,6 +522,7 @@ func (m *Mod) connect(h store.Host) {
 	}
 	m.releaseDesktopInput()
 	cfg := desktopConfig(h, m.vault.Settings())
+	cfg.Dial = m.localJumpDialer(h)
 	m.sessionQuality = cfg.Quality
 	m.client.Connect(cfg)
 	m.showConnecting(cfg.Width, cfg.Height)
@@ -626,6 +635,8 @@ func (m *Mod) edit(c *module.Context, id string) {
 		"rustdesk-key":           h.RustDeskNetwork.Key,
 		"rustdesk-image-quality": strconv.Itoa(quality.ImageQuality), "rustdesk-fps": strconv.Itoa(quality.FPS),
 	}
+	m.jumpEnabled = h.SSHJump != (store.SSHJump{})
+	maps.Copy(m.fields, jumpEditorFields(h.SSHJump))
 	switch h.Protocol {
 	case store.SSH:
 		m.fields["ssh-port"] = strconv.Itoa(h.Port)
@@ -702,6 +713,8 @@ func (m *Mod) renderHostProtocol() {
 	m.choice("protocol-ssh", ssh)
 	m.hide("ssh-port", !ssh)
 	m.hide("ssh-credentials", !ssh)
+	m.hide("ssh-jump", !m.draft.SupportsSSHJump())
+	m.renderJumpFields()
 	m.renderSSHCredentials()
 	m.choice("protocol-rdp", rdp)
 	m.choice("protocol-vnc", vnc)
@@ -868,6 +881,25 @@ func (m *Mod) save(c *module.Context) {
 			h.Height = 900
 		}
 	}
+	h.SSHJump = store.SSHJump{}
+	if h.SupportsSSHJump() && m.jumpEnabled {
+		port, err := strconv.Atoi(strings.TrimSpace(m.fields["jump-port"]))
+		if err != nil || port < 1 || port > 65535 {
+			m.toast(i18n.NewError("请检查 SSH 跳板机的地址、端口、用户名和凭据"))
+			return
+		}
+		address := strings.TrimSpace(m.fields["jump-address"])
+		if strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]") {
+			address = address[1 : len(address)-1]
+		}
+		h.SSHJump = store.SSHJump{
+			Address: address, Port: port, User: strings.TrimSpace(m.fields["jump-user"]),
+			KeyPath: strings.TrimSpace(m.fields["jump-key"]), Password: m.fields["jump-password"],
+		}
+		if h.SSHJump.KeyPath != "" {
+			h.SSHJump.Password = m.fields["jump-passphrase"]
+		}
+	}
 	save := m.vault.SaveHost
 	if h.Protocol == store.SSH {
 		save = m.saveSSHHost
@@ -892,6 +924,10 @@ func (m *Mod) clearSecrets(c *module.Context) {
 	m.value(c, "field-password", "")
 	m.fields["rustdesk-password"] = ""
 	m.value(c, "field-rustdesk-password", "")
+	for _, name := range []string{"jump-password", "jump-passphrase"} {
+		m.fields[name] = ""
+		m.value(c, "field-"+name, "")
+	}
 	m.fields["vnc-password"] = ""
 	m.value(c, "field-vnc-password", "")
 	m.fields["ssh-password"] = ""
@@ -1062,7 +1098,13 @@ func (m *Mod) renderSession() {
 	m.toolbarLabel("rdp-fullscreen", fullscreenLabel)
 	m.renderToolbar()
 	status := m.status
-	m.text("rdp-status", m.statusText(status))
+	statusText := m.statusText(status)
+	if status.State == rdpclient.StateConnected && m.mirror != nil && m.mirror.exitError != nil {
+		statusText = i18n.ErrorText(m.language, m.mirror.exitError)
+	} else if m.relayTabs != nil && m.relayTabs.errorText != "" {
+		statusText = m.relayTabs.errorText
+	}
+	m.text("rdp-status", statusText)
 	if status.Width > 0 && status.Height > 0 {
 		m.text("rdp-size", fmt.Sprintf("%d × %d", status.Width, status.Height))
 	} else {
@@ -1147,7 +1189,7 @@ func (m *Mod) launcherKeys(c *module.Context) {
 
 func (m *Mod) bindDesktopInput() {
 	m.window.Keyboard.Ready = func() bool {
-		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.tabCloseMenu == nil && m.client != nil &&
+		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.client != nil &&
 			m.client.Status().State == rdpclient.StateConnected
 	}
 	m.window.Keyboard.OverFrame = func(x, y float32) bool {
@@ -1181,7 +1223,7 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 		}
 		return nil
 	}
-	if m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil {
+	if m.confirm != "" || m.picker != nil {
 		return nil
 	}
 	if !native && !content.Has[ui.StyleOverride[ui.TextFieldStyle]](control) {
@@ -1191,6 +1233,11 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 	}
 	// HTML reconciliation can replace this control, and pointer dispatch can
 	// clear its focus after the module update.
+	if m.ssh != nil {
+		if err := content.Insert(control, platform.TextInputKeyHandler{Press: m.recordSSHKey}); err != nil {
+			return err
+		}
+	}
 	if err := content.Insert(control, ui.TextFieldKeyHandler{Handle: handle}); err != nil {
 		return err
 	}
@@ -1237,6 +1284,7 @@ func (m *Mod) releaseDesktopInput() {
 	m.closeSSHCopyMenu()
 	if m.ssh != nil {
 		m.ssh.selection.dragging = false
+		m.ssh.keyPresses = m.ssh.keyPresses[:0]
 	}
 	if m.mirror != nil && m.mirror.run != nil {
 		run := m.mirror.run
@@ -1270,7 +1318,7 @@ func (m *Mod) remoteKeys(state *input.State) bool {
 	if m.page != "rdp" || (m.client == nil && m.mirror == nil) {
 		return false
 	}
-	if m.confirm != "" || m.picker != nil || m.tabCloseMenu != nil {
+	if m.confirm != "" || m.picker != nil {
 		return true
 	}
 	stateNow := m.status.State
@@ -1325,7 +1373,6 @@ func unicodeOnly(text string) string {
 
 func (m *Mod) requestConfirm(kind, title, description string, args ...any) {
 	m.closeHostPicker()
-	m.dismissTabCloseMenu()
 	m.setSidebarAddMenu(false)
 	m.cancelGroupEdit()
 	m.cancelHostDrag()
@@ -1341,6 +1388,12 @@ func (m *Mod) requestConfirm(kind, title, description string, args ...any) {
 	m.hide("confirm-modal", false)
 }
 
+func (m *Mod) requestHostDelete(id string) {
+	if _, ok := m.findHost(id); ok {
+		m.requestConfirm("delete:"+id, "删除这台主机？", "本机会移除主机及其登录凭据。")
+	}
+}
+
 func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 	if message.Topic != module.InputTopic {
 		return nil
@@ -1353,9 +1406,6 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 		if event.HTMLKind == htmlui.EventClick && strings.HasPrefix(event.HTMLID, "window-") {
 			m.click(c, event.HTMLID)
 		}
-		return nil
-	}
-	if m.tabCloseMenu != nil && event.HTMLKind != htmlui.EventClick {
 		return nil
 	}
 	if m.confirm != "" && event.HTMLKind == htmlui.EventClick && !strings.HasPrefix(event.HTMLID, "confirm-") {
@@ -1428,6 +1478,14 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			} else {
 				m.popupTap = popupTap{}
 			}
+		}
+		if m.page == "edit" && m.jumpEnabled && m.confirm == "" && m.picker == nil &&
+			event.Event.Kind == scene.InputEventPress && event.Event.Button == input.MouseRight &&
+			m.jumpAddressContains(c, event.Event.X, event.Event.Y) {
+			m.setHostGroupPicker(false)
+			m.setSSHCredentialPicker("")
+			m.openHostPicker("jump-choose", popupPoint{event.Event.X, event.Event.Y})
+			return nil
 		}
 		if m.sidebarAddOpen && event.Event.Kind == scene.InputEventPress {
 			menu, _ := m.node("sidebar-add-menu").Bounds()
@@ -1506,6 +1564,9 @@ func (m *Mod) input(id, value string) {
 	}
 	if strings.HasPrefix(id, "field-") {
 		m.fields[strings.TrimPrefix(id, "field-")] = value
+		if id == "field-jump-key" {
+			m.renderJumpFields()
+		}
 		if id == "field-ssh-key" {
 			m.renderSSHCredentials()
 		}
@@ -1669,16 +1730,6 @@ func (m *Mod) remotePoint(x, y float32) (int, int, bool) {
 func (m *Mod) resetInput(c *module.Context) { m.value(c, "rdp-input", "") }
 
 func (m *Mod) click(c *module.Context, id string) {
-	if menu := m.tabCloseMenu; menu != nil {
-		m.dismissTabCloseMenu()
-		switch id {
-		case "tab-exit-app":
-			m.exitTabApp(menu)
-		case "tab-disconnect":
-			m.closeTab(menu.tab.selected)
-		}
-		return
-	}
 	if id == "host-group-choose" {
 		m.toggleHostGroupPicker(c)
 		return
@@ -1691,7 +1742,7 @@ func (m *Mod) click(c *module.Context, id string) {
 	if id == "sidebar-add" {
 		m.closeHostPicker()
 		if !m.sidebarAddOpen {
-			m.placePopup("sidebar-add-menu", m.popupAnchor(c, id), compactMenuWidth, menuHeight(2))
+			m.placePopup("sidebar-add-menu", m.popupAnchor(id), compactMenuWidth, menuHeight(2))
 		}
 		m.setSidebarAddMenu(!m.sidebarAddOpen)
 		return
@@ -1705,12 +1756,17 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.pasteSSHClipboard()
 		return
 	}
-	if id == "new-tab" {
-		if m.picker != nil {
+	if id == "new-tab" || id == "jump-choose" {
+		if m.picker != nil && m.picker.trigger == id {
 			m.closeHostPicker()
 		} else {
-			m.openHostPicker(c)
+			m.setSSHCredentialPicker("")
+			m.openHostPicker(id, m.popupAnchor(id))
 		}
+		return
+	}
+	if hostID, ok := strings.CutPrefix(id, "pick-jump:"); ok {
+		m.chooseJumpHost(c, hostID)
 		return
 	}
 	if group, ok := strings.CutPrefix(id, "pick-group:"); ok {
@@ -1732,7 +1788,11 @@ func (m *Mod) click(c *module.Context, id string) {
 		case "android-key":
 			m.pressAndroidButton(value)
 		case "display":
-			m.selectDisplay(value)
+			if id, err := strconv.Atoi(value); err == nil {
+				m.selectDisplay(id)
+			}
+		case "close-app":
+			m.closeAndroidAppTab(value)
 		case "language":
 			m.setLanguage(value)
 		case "ssh-key-path":
@@ -1749,14 +1809,17 @@ func (m *Mod) click(c *module.Context, id string) {
 		case "tab":
 			if tab := m.tabFor(value); tab != nil {
 				m.activateTab(tab)
+				if tab == m.connectionTab && tab.isAndroid() {
+					m.selectDisplay(0)
+				}
 			}
 		case "close":
 			tab := m.tabFor(value)
 			if tab == nil {
 				return
 			}
-			if tab.mirror != nil && tab.mirror.display != 0 {
-				m.openTabCloseMenu(c, tab)
+			if tab.isAndroid() {
+				m.closeTab(value)
 				return
 			}
 			if tab.ssh != nil {
@@ -1809,6 +1872,10 @@ func (m *Mod) click(c *module.Context, id string) {
 		}
 	case "detail-edit":
 		m.edit(c, m.libraryHost)
+	case "detail-delete":
+		if m.page == "hosts" && !m.relayBrowser.visible {
+			m.requestHostDelete(m.libraryHost)
+		}
 	case "detail-connect":
 		m.openHost(m.libraryHost)
 	case "nav-settings":
@@ -1863,29 +1930,12 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "android-serial", "android-wireless":
 		m.draft.Wireless = id == "android-wireless"
 		m.renderHostProtocol()
+	case "disconnect-android":
+		if m.isAndroid() && m.detached != nil && m.window.IsSession() {
+			m.detached.owner.closeTab(m.selected)
+		}
 	case "android-back":
 		m.pressAndroidButton("back")
-	case "screens-toggle":
-		if m.mirror != nil {
-			m.mirror.picker = !m.mirror.picker
-			if m.mirror.picker {
-				anchor := m.popupAnchor(c, id)
-				m.mirror.pickerAnchor = &anchor
-			}
-			m.toolbar.keys = false
-			m.renderToolbar()
-			if m.mirror.picker {
-				m.refreshDisplays()
-			}
-		}
-	case "screens-dismiss":
-		if m.displayPickerOpen() {
-			m.mirror.picker = false
-			m.renderToolbar()
-			m.focusInput = true
-		}
-	case "screens-refresh":
-		m.refreshDisplays()
 	case "add-host", "empty-add":
 		m.edit(c, "")
 	case "add-group":
@@ -1894,6 +1944,9 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.saveGroup(c)
 	case "group-cancel":
 		m.cancelGroupEdit()
+	case "jump-enable":
+		m.jumpEnabled = !m.jumpEnabled
+		m.renderJumpFields()
 	case "field-clipboard":
 		m.draft.Clipboard = !m.draft.Clipboard
 		m.toggle("field-clipboard", m.draft.Clipboard)
@@ -1937,7 +1990,9 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.clearSecrets(c)
 		m.route("hosts")
 	case "edit-delete":
-		m.requestConfirm("delete", "删除这台主机？", "本机会移除主机及其登录凭据。")
+		if m.page == "edit" {
+			m.requestHostDelete(m.draft.ID)
+		}
 	case "rdp-fullscreen":
 		m.toggleFullscreen()
 		m.focusInput = true
@@ -1949,9 +2004,6 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "rdp-keys-toggle":
 		m.hideToolbarTooltip()
 		m.toolbar.keys = !m.toolbar.keys
-		if m.mirror != nil {
-			m.mirror.picker = false
-		}
 		m.renderToolbar()
 		m.focusInput = true
 	case "rdp-info-toggle":
@@ -1962,6 +2014,9 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "rdp-reconnect", "rdp-overlay-retry":
 		m.retryConnection()
 	case "confirm-cancel":
+		if m.confirm == "jump-trust" {
+			m.answerJumpPrompt(false)
+		}
 		if m.confirm == "ssh-auth" {
 			m.finishSSHAuth(c, false)
 			return
@@ -2111,12 +2166,13 @@ func (m *Mod) desktopResolution() (int, int) {
 }
 
 func (m *Mod) confirmed(c *module.Context) {
-	switch m.confirm {
-	case "ssh-trust":
+	switch id, deleting := strings.CutPrefix(m.confirm, "delete:"); {
+	case m.confirm == "jump-trust":
+		m.answerJumpPrompt(true)
+	case m.confirm == "ssh-trust":
 		m.ssh.fingerprint = ""
 		m.ssh.trust <- true
-	case "delete":
-		id := m.draft.ID
+	case deleting:
 		if err := m.vault.DeleteHost(id); err != nil {
 			m.toast(err)
 			break
@@ -2163,6 +2219,7 @@ func (m *Mod) Destroy(c *module.Context) error {
 		m.images.Provider = m.library.frame.previous
 	}
 	if m.window.IsSession() && m.connectionTab != &m.library {
+		m.connectionTab.frame.releaseAppIcons()
 		m.connectionTab.frame.releaseTexture()
 	}
 	for _, tab := range m.tabs {

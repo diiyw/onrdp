@@ -6,11 +6,13 @@ import (
 	"context"
 	"image"
 	"io"
+	"maps"
 	"sync"
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
+	"onrdp/internal/scrcpy"
 )
 
 type relayDesktop struct {
@@ -28,21 +30,23 @@ type relayDesktop struct {
 	regions      [1]rdpclient.Region
 	clipboard    string
 	hasClipboard bool
+	android      *androidTabList // immutable once published to the UI thread
 }
 
-func openRelayDesktop(ctx context.Context, peer relay.Peer, id string, wake func()) *relayDesktop {
+func openRelayDesktop(ctx context.Context, peer relay.Peer, id string, wake func(), prompt *jumpKeyPrompt) *relayDesktop {
 	ctx, cancel := context.WithCancel(ctx)
 	d := &relayDesktop{
 		ctx: ctx, cancel: cancel, wake: wake, input: make(chan relay.Input, 128),
 		status: rdpclient.Snapshot{State: rdpclient.StateConnecting},
 	}
-	go d.run(peer, id)
+	go d.run(peer, id, prompt)
 	return d
 }
 
-func (d *relayDesktop) run(peer relay.Peer, id string) {
+func (d *relayDesktop) run(peer relay.Peer, id string, prompt *jumpKeyPrompt) {
+	defer prompt.request.Store(nil)
 	defer d.cancel()
-	err := d.receive(peer, id)
+	err := d.receive(peer, id, prompt)
 	if err == nil && d.ctx.Err() != nil {
 		return
 	}
@@ -52,7 +56,7 @@ func (d *relayDesktop) run(peer relay.Peer, id string) {
 	d.wake()
 }
 
-func (d *relayDesktop) receive(peer relay.Peer, id string) error {
+func (d *relayDesktop) receive(peer relay.Peer, id string, prompt *jumpKeyPrompt) error {
 	conn, err := peer.Open(d.ctx, id)
 	if err != nil {
 		return err
@@ -69,6 +73,9 @@ func (d *relayDesktop) receive(peer relay.Peer, id string) error {
 		}
 		if update.State == "closed" {
 			return relaySessionError(update.Error)
+		}
+		if update.JumpKey != nil {
+			prompt.publish(*update.JumpKey, func(ok bool) { d.send(relay.Input{Kind: "jump-trust", Down: ok}) })
 		}
 		if err := d.apply(update); err != nil {
 			return err
@@ -101,6 +108,29 @@ func relaySessionError(message string) error {
 func (d *relayDesktop) apply(update relay.Update) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if tabs := update.AndroidTabs; tabs != nil {
+		next := &androidTabList{display: tabs.Active, errorText: tabs.Error}
+		if d.android != nil {
+			next.apps = d.android.apps
+		}
+		for _, display := range tabs.Displays {
+			next.displays = append(next.displays, scrcpy.Display{ID: display.ID, App: display.App, TaskID: display.TaskID})
+		}
+		d.android = next
+	}
+	if app := update.AndroidApp; app != nil && d.android != nil {
+		next := *d.android
+		next.apps = maps.Clone(next.apps)
+		if next.apps == nil {
+			next.apps = make(map[string]scrcpy.AppInfo)
+		}
+		info := scrcpy.AppInfo{Label: app.Label}
+		if len(app.Icon) == 48*48*4 {
+			info.Icon = &image.RGBA{Pix: app.Icon, Stride: 48 * 4, Rect: image.Rect(0, 0, 48, 48)}
+		}
+		next.apps[app.Package] = info
+		d.android = &next
+	}
 	if update.State == "connecting" {
 		d.status.State = rdpclient.StateConnecting
 	} else if update.State == "connected" {
@@ -148,6 +178,12 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	d.dirty = d.dirty.Union(image.Rect(tile.X, tile.Y, tile.X+tile.Width, tile.Y+tile.Height))
 	d.status.State = rdpclient.StateConnected
 	return nil
+}
+
+func (d *relayDesktop) androidTabs() *androidTabList {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.android
 }
 
 func (d *relayDesktop) Status() rdpclient.Snapshot {

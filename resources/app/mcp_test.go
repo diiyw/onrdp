@@ -185,6 +185,11 @@ func TestMCPControlsSavedVNCSession(t *testing.T) {
 }
 
 func TestMCPExecutesSSHCommands(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testMCPExecutesSSHCommands(t, false) })
+	t.Run("SSH jump", func(t *testing.T) { testMCPExecutesSSHCommands(t, true) })
+}
+
+func testMCPExecutesSSHCommands(t *testing.T, useJump bool) {
 	host := &module.Host{}
 	window := &platform.DesktopWindow{}
 	defer window.Bind(host)()
@@ -199,6 +204,11 @@ func TestMCPExecutesSSHCommands(t *testing.T) {
 	defer listener.Close()
 	target := store.Host{ID: "ssh", Name: "Test SSH", Protocol: store.SSH, Address: "127.0.0.1",
 		Port: listener.Addr().(*net.TCPAddr).Port, User: "tester", Password: "test-only"}
+	var jumpFingerprint string
+	if useJump {
+		target.Address = "private.invalid"
+		target.SSHJump, jumpFingerprint = testJumpServer(t, listener)
+	}
 	if err := mod.vault.SaveHost(target); err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +264,9 @@ func TestMCPExecutesSSHCommands(t *testing.T) {
 		case <-tick.C:
 			if err := runtime.Update(.016); err != nil {
 				t.Fatal(err)
+			}
+			if mod.confirm == "jump-trust" && mod.shownJumpKey.fingerprint == jumpFingerprint {
+				mod.click(c, "confirm-ok")
 			}
 		}
 	}

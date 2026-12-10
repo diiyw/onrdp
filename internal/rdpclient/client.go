@@ -1,7 +1,9 @@
 package rdpclient
 
 import (
+	"context"
 	"image"
+	"net"
 	"sync"
 )
 
@@ -27,6 +29,8 @@ const (
 // Config is everything a connection needs. Reconnect retains credentials until
 // the session closes; the vault keeps the durable copy.
 type Config struct {
+	// Dial opens the target through a configured SSH jump host.
+	Dial      func(context.Context, string) (net.Conn, error)
 	Protocol  Protocol
 	Host      string
 	Username  string

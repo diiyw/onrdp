@@ -47,6 +47,7 @@ func (m *Mod) detachTab() bool {
 	pendingFullscreen[window] = detached
 	tab.detached = detached
 	m.showOtherTab(slices.Index(m.tabs, tab))
+	tab.frame.releaseAppIcons()
 	tab.frame.releaseTexture()
 	m.window.OpenFullscreen(window)
 	return true

@@ -22,6 +22,7 @@ type Config struct {
 	Password  string
 	KeyPath   string
 	Challenge ssh.KeyboardInteractiveChallenge
+	Dial      func(context.Context, string) (net.Conn, error)
 }
 
 // Terminal connects a PTY's byte streams and resize requests to one window.
@@ -74,25 +75,23 @@ func authMethod(h Config) (ssh.AuthMethod, error) {
 	return ssh.PublicKeys(signer), nil
 }
 
-// Run returns after shell exit or cancellation, including cancellation during
-// authentication. Host key verification happens before credentials are sent.
-func Run(ctx context.Context, h Config, verify ssh.HostKeyCallback, term Terminal) error {
+func (h Config) dial(ctx context.Context) (net.Conn, error) {
+	if h.Dial != nil {
+		return h.Dial(ctx, h.Endpoint)
+	}
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	return dialer.DialContext(ctx, "tcp", h.Endpoint)
+}
+
+func handshake(conn net.Conn, h Config, verify ssh.HostKeyCallback) (*ssh.Client, error) {
 	var methods []ssh.AuthMethod
 	if h.KeyPath != "" || h.Password != "" || h.Challenge == nil {
 		auth, err := authMethod(h)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		methods = append(methods, auth)
 	}
-	dialer := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", h.Endpoint)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
 	const timeout = 30 * time.Second
 	conn.SetDeadline(time.Now().Add(timeout))
 	if h.Challenge != nil {
@@ -120,11 +119,27 @@ func Run(ctx context.Context, h Config, verify ssh.HostKeyCallback, term Termina
 	if err != nil {
 		var message *i18n.Error
 		if errors.As(err, &message) {
-			return message
+			return nil, message
 		}
+		return nil, err
+	}
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// Run returns after shell exit or cancellation, including cancellation during
+// authentication. Host key verification happens before credentials are sent.
+func Run(ctx context.Context, h Config, verify ssh.HostKeyCallback, term Terminal) error {
+	conn, err := h.dial(ctx)
+	if err != nil {
 		return err
 	}
-	client := ssh.NewClient(c, chans, reqs)
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	client, err := handshake(conn, h, verify)
+	if err != nil {
+		return err
+	}
 	defer client.Close()
 	session, err := client.NewSession()
 	if err != nil {

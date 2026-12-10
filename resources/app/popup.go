@@ -2,10 +2,7 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
-	"github.com/onix-engine/onix/module"
-	"github.com/onix-engine/onix/scene"
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
@@ -19,23 +16,13 @@ type popupTap struct {
 	popupPoint
 }
 
-func (m *Mod) popupAnchor(c *module.Context, id string) popupPoint {
+func (m *Mod) popupAnchor(id string) popupPoint {
 	if tap := m.popupTap; tap.id == id {
 		return tap.popupPoint
 	}
 	button, _ := m.root.FindByID(id)
 	bounds, _ := button.Bounds()
-	point := popupPoint{bounds.X, bounds.Y + bounds.Height}
-	if strings.HasPrefix(id, "close:") {
-		content := c.Content()
-		list, _ := content.HTMLNode(content.Root(), "tab-list")
-		if area, ok := list.ScrollContainer(); ok {
-			if scroll, ok := content.Get[scene.UIScroll](area); ok {
-				point.x += scroll.Position[0]
-			}
-		}
-	}
-	return point
+	return popupPoint{bounds.X, bounds.Y + bounds.Height}
 }
 
 func menuHeight(rows int) float32 {

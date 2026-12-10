@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"errors"
+	"os"
 	"time"
 
 	"onrdp/internal/i18n"
@@ -50,7 +52,7 @@ func relayService(vault *store.Vault, keyDir string, desktop bool) relay.Service
 					if h.Protocol == store.SSH {
 						serveRelaySSH(ctx, c, h, keyDir, book.Settings)
 					} else {
-						serveRelayDesktop(ctx, c, h, book.Settings)
+						serveRelayDesktop(ctx, c, h, keyDir, book.Settings)
 					}
 				}, true
 			}
@@ -63,10 +65,9 @@ func relayClipboard(h store.Host, settings store.Settings) bool {
 	return settings.Clipboard && h.Protocol != store.RustDesk && (h.Clipboard || h.Protocol == store.Android)
 }
 
-func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, settings store.Settings) {
+func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, keyDir string, settings store.Settings) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	defer conn.Close()
 	pending := make(chan struct{}, 1)
 	wake := func() {
 		select {
@@ -78,6 +79,8 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, s
 	go readRelayInputs(ctx, conn, inputs, cancel)
 	var client remoteClient
 	cfg := desktopConfig(h, settings)
+	trust := make(chan bool, 1)
+	cfg.Dial = relayJumpDialer(h.SSHJump, keyDir, conn, trust)
 	cfg.Clipboard = relayClipboard(h, settings)
 	switch h.Protocol {
 	case store.RustDesk:
@@ -100,18 +103,33 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, s
 	defer ticker.Stop()
 	writer := newRelayFrameWriter()
 	defer writer.compressor.Close()
+	android, _ := client.(*relayAndroid)
 	state := rdpclient.StateIdle
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case event := <-inputs:
+			if event.Kind == "jump-trust" {
+				select {
+				case trust <- event.Down:
+				default:
+				}
+				continue
+			}
 			applyRelayInput(client, event, cfg.Clipboard)
-		case <-ticker.C:
+		case now := <-ticker.C:
 			select {
 			case <-pending:
 			default:
-				continue
+				if android == nil || !android.pollDue(now) {
+					continue
+				}
+			}
+			if android != nil && android.subscribed {
+				if err := android.syncToolbar(conn); err != nil {
+					return
+				}
 			}
 			status := client.Status()
 			if status.State == rdpclient.StateClosed {
@@ -198,12 +216,9 @@ func applyRelayInput(client remoteClient, event relay.Input, clipboard bool) {
 		if clipboard {
 			client.SetClipboard(event.Text)
 		}
-	case "android-button":
+	case "android-tabs", "android-display", "android-close-app", "android-button":
 		if android, ok := client.(*relayAndroid); ok {
-			if code, exists := androidButtonCodes[event.Text]; exists {
-				android.native.Key(code, 0, true)
-				android.native.Key(code, 0, false)
-			}
+			android.toolbarInput(event)
 		}
 	case "resize":
 		if relay.ValidSize(event.X, event.Y) {
@@ -249,6 +264,11 @@ func (w *relayFrameWriter) send(conn *relay.Conn, regions []rdpclient.Region, wi
 }
 
 func sendRelayClosed(conn *relay.Conn, err error) error {
+	// Keep paths to private keys and the host-key store on the relay.
+	var fileErr *os.PathError
+	if errors.As(err, &fileErr) {
+		err = fileErr.Err
+	}
 	update := relay.Update{State: "closed"}
 	if err != nil {
 		update.Error = err.Error()

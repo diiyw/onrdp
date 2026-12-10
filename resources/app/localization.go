@@ -38,7 +38,7 @@ func (m *Mod) localize() {
 	m.node("rdp-toolbar").SetAttribute("aria-label", m.tr("远程工具条"))
 	m.layoutSidebar()
 	m.renderToolbar()
-	if m.mirror != nil {
+	if m.androidTabs() != nil {
 		m.renderDisplays()
 	}
 	m.hideToolbarTooltip()
@@ -136,6 +136,7 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"display-label", "", "分辨率"},
 	{"detail-connect", "", "连接"},
 	{"detail-edit", "", "编辑"},
+	{"detail-delete", "", "删除"},
 	{"nav-home", "aria-label", "首页"},
 	{"nav-home", "title", "首页"},
 	{"new-tab", "aria-label", "选择主机"},
@@ -153,6 +154,15 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"setting-ssh-scrollback-label", "", "SSH 滚动历史行数"},
 	{"setting-ssh-scrollback-help", "", "每个 SSH 会话保留 1 到 5000 行历史输出。"},
 	{"setting-ssh-scrollback-save", "", "保存"},
+	{"jump-label", "", "使用 SSH 跳板机"},
+	{"jump-choose", "title", "选择已有 SSH 主机"},
+	{"jump-choose", "aria-label", "选择已有 SSH 主机"},
+	{"jump-address-label", "", "跳板机地址"},
+	{"jump-port-label", "", "端口"},
+	{"jump-user-label", "", "用户名"},
+	{"jump-key-label", "", "私钥文件路径（可选）"},
+	{"jump-password-label", "", "登录密码"},
+	{"jump-passphrase-label", "", "私钥口令（可选）"},
 	{"ssh-port-label", "", "端口"},
 	{"ssh-password-label", "", "登录密码"},
 	{"ssh-passphrase-label", "", "私钥口令（可选）"},
@@ -181,8 +191,8 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"rustdesk-relay-server-label", "", "中继服务器"},
 	{"rustdesk-force-relay-label", "", "始终使用中继"},
 	{"rustdesk-relay-help", "", "中继地址由被控端通告。请在被控端的 RustDesk 网络设置中填写此地址，或导入服务器配置。"},
+	{"android-tabs", "aria-label", "Android 投屏"},
 	{"android-keys", "aria-label", "安卓按键"},
-	{"screens-title", "", "切换屏幕"},
 	{"android-serial", "", "设备序列号"},
 	{"android-refresh", "", "刷新"},
 	{"android-detected", "", "ADB 设备"},
@@ -277,9 +287,6 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"rdp-keyboard", "aria-label", "远程桌面输入"},
 	{"rdp-overlay-retry", "", "重新连接"},
 	{"ssh-copy", "", "复制"},
-	{"tab-close-menu", "aria-label", "关闭标签页"},
-	{"tab-exit-app", "", "退出应用"},
-	{"tab-disconnect", "", "关闭连接"},
 	{"ssh-paste", "", "粘贴"},
 	{"l10n-43", "aria-label", "远程快捷键"},
 	{"key-cad", "aria-label", "Ctrl+Alt+Del"},

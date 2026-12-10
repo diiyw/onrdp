@@ -22,6 +22,11 @@ import (
 )
 
 func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testRelayOpensRemoteHostFromLibrary(t, false) })
+	t.Run("SSH jump", func(t *testing.T) { testRelayOpensRemoteHostFromLibrary(t, true) })
+}
+
+func testRelayOpensRemoteHostFromLibrary(t *testing.T, useJump bool) {
 	var copiedKey string
 	var completeCopy func(bool)
 	clipboardHost := &module.Host{SetClipboardText: func(text string, complete func(bool)) {
@@ -48,6 +53,11 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 
 	target := store.Host{ID: "vnc", Name: "Test VNC", Protocol: store.VNC, Address: "127.0.0.1",
 		Port: listener.Addr().(*net.TCPAddr).Port, Group: "Remote hosts"}
+	var jumpFingerprint string
+	if useJump {
+		target.Address = "private.invalid"
+		target.SSHJump, jumpFingerprint = testJumpServer(t, listener)
+	}
 	private := store.Host{ID: "rdp", Name: "Test RDP", Address: "127.0.0.1", Port: 3389,
 		User: "private-user", Password: "private-password"}
 	for _, h := range []store.Host{target, private} {
@@ -59,11 +69,11 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	portProbe, err := net.Listen("tcp4", "127.0.0.1:0")
+	portProbe, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := portProbe.Addr().(*net.TCPAddr).Port
+	port := portProbe.LocalAddr().(*net.UDPAddr).Port
 	portProbe.Close()
 	server.click(serverContext, "nav-settings")
 	server.input("setting-relay-ip", "127.0.0.1")
@@ -111,7 +121,7 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload, err := json.Marshal(catalog)
-	if err != nil || len(catalog.Hosts) != 2 || bytes.Contains(payload, []byte("private-")) {
+	if err != nil || len(catalog.Hosts) != 2 || bytes.Contains(payload, []byte("private-")) || bytes.Contains(payload, []byte("jump-password")) {
 		t.Fatalf("unexpected relay catalog: %s (%v)", payload, err)
 	}
 	if _, err := peer.Open(ctx, "unknown"); !errors.Is(err, relay.ErrHost) {
@@ -150,9 +160,10 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 	wait(func() bool { return client.page == "hosts" && client.relayBrowser.visible }, "open relay catalog")
 	frame()
 	_, editHidden := attribute(clientContext, "detail-edit", "hidden")
+	_, deleteHidden := attribute(clientContext, "detail-delete", "hidden")
 	_, addHidden := attribute(clientContext, "sidebar-add", "hidden")
-	if host := client.findRelayHost("relay/vnc"); host == nil || !editHidden || !addHidden {
-		t.Fatalf("expected a read-only relay catalog, edit hidden: %v, add hidden: %v", editHidden, addHidden)
+	if host := client.findRelayHost("relay/vnc"); host == nil || !editHidden || !deleteHidden || !addHidden {
+		t.Fatalf("expected a read-only relay catalog, edit hidden: %v, delete hidden: %v, add hidden: %v", editHidden, deleteHidden, addHidden)
 	}
 	if _, ok := client.root.FindByID("connect:vnc"); ok {
 		t.Fatal("local host leaked into the relay list")
@@ -179,6 +190,13 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 	}
 	if _, ok := client.root.FindByID("tab:relay/vnc"); !ok {
 		t.Fatal("relayed session is missing from the tab strip")
+	}
+	if useJump {
+		wait(func() bool { return client.confirm == "jump-trust" }, "jump host fingerprint on relay client")
+		if client.shownJumpKey.fingerprint != jumpFingerprint {
+			t.Fatal("wrong jump host fingerprint")
+		}
+		client.click(clientContext, "confirm-ok")
 	}
 	wait(func() bool {
 		return client.client.Status().Width == 2 && client.client.Status().State == rdpclient.StateConnected
@@ -215,8 +233,17 @@ func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 	if server.vault.Settings().Relay.Enabled {
 		t.Fatal("relay should stay disabled on restart")
 	}
-	if _, err := peer.List(ctx); !errors.Is(err, relay.ErrConnection) {
+	stopped, cancelStopped := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancelStopped()
+	if _, err := peer.List(stopped); !errors.Is(err, relay.ErrConnection) {
 		t.Fatalf("listing hosts after stopping the relay returned %v", err)
+	}
+	server.click(serverContext, "setting-relay-action")
+	if server.relaySettings.server == nil || server.relaySettings.key != key {
+		t.Fatalf("relay did not restart on the same UDP port with its saved key: %v", server.relaySettings.err)
+	}
+	if catalog, err := peer.List(ctx); err != nil || len(catalog.Hosts) != 2 {
+		t.Fatalf("listing hosts after restarting the relay returned %+v, %v", catalog, err)
 	}
 	client.click(clientContext, "nav-home")
 	frame()

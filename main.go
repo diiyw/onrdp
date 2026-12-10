@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/onix-engine/onix"
+	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
 	"onrdp/internal/platform"
@@ -49,6 +50,9 @@ func newProjectWindow(plan project.ProjectPlan, source fs.FS, window *platform.D
 		app.Destroy()
 		return nil, err
 	}
+	app.AddInputHandler(input.PhaseGlobal, func(d *input.Dispatch) {
+		platform.DispatchTextInputKey(app.World, d)
+	})
 	options := OnixModuleOptions(source)
 	options.Host = desktopHost(app, plan.Spec)
 	if window != nil {

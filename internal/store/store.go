@@ -58,12 +58,30 @@ type Host struct {
 	VNCPreferRaw     bool                  `json:"vncPreferRaw,omitempty"`
 	VNCUpdateRate    int                   `json:"vncUpdateRate,omitempty"`
 	AndroidVideo     scrcpy.VideoOptions   `json:"androidVideo,omitzero"`
+	SSHJump          SSHJump               `json:"sshJump,omitzero"`
 	SSHKeyPath       string                `json:"sshKeyPath,omitempty"`
 	SSHAuthenticator string                `json:"sshAuthenticator,omitempty"`
 	SSHAutoFill      bool                  `json:"sshAutoFill,omitempty"`
 	SSHAutoSubmit    bool                  `json:"sshAutoSubmit,omitempty"`
 	RustDeskNetwork  rustdesk.Network      `json:"rustdeskNetwork,omitzero"`
 	RustDeskQuality  rustdesk.VideoQuality `json:"rustdeskQuality,omitzero"`
+}
+
+// SSHJump holds the credentials for the forwarding server, independently of the target.
+type SSHJump struct {
+	Address  string `json:"address"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	Password string `json:"password,omitempty"`
+	KeyPath  string `json:"keyPath,omitempty"`
+}
+
+func (h Host) SupportsSSHJump() bool {
+	switch h.Protocol {
+	case "", "rdp", VNC, SSH:
+		return true
+	}
+	return false
 }
 
 // NewID returns a random identifier for a freshly created host.
@@ -89,6 +107,13 @@ func (h Host) Resolution() (int, int) {
 
 // Validate reports the first field that cannot produce a connection.
 func (h Host) Validate() error {
+	if j := h.SSHJump; j != (SSHJump{}) {
+		if !h.SupportsSSHJump() || strings.TrimSpace(j.Address) == "" || strings.TrimSpace(j.User) == "" ||
+			strings.ContainsAny(j.User, "\r\n\x00") || !validHostAddress(j.Address) ||
+			j.Port < 1 || j.Port > 65535 || (j.KeyPath == "" && j.Password == "") {
+			return i18n.NewError("请检查 SSH 跳板机的地址、端口、用户名和凭据")
+		}
+	}
 	switch h.Protocol {
 	case RustDesk:
 		if strings.TrimSpace(h.Name) == "" {
@@ -113,7 +138,7 @@ func (h Host) Validate() error {
 		if h.Port < 1 || h.Port > 65535 {
 			return ErrPortRange
 		}
-		if strings.ContainsAny(h.Address, " /\t\r\n\x00[]") || strings.Contains(h.Address, ":") && !validIPv6(h.Address) {
+		if !validHostAddress(h.Address) {
 			return i18n.NewError("主机地址格式不正确")
 		}
 		if h.Protocol == SSH {
@@ -139,6 +164,10 @@ func (h Host) Validate() error {
 		return ErrPasswordMissing
 	}
 	return nil
+}
+
+func validHostAddress(address string) bool {
+	return !strings.ContainsAny(address, " /\t\r\n\x00[]") && (!strings.Contains(address, ":") || validIPv6(address))
 }
 
 func validIPv6(address string) bool {

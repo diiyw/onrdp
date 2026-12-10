@@ -7,6 +7,27 @@ import (
 	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
+// TextInputKeyHandler receives each physical key-down on the focused text
+// control, including native repeats, with the modifier state at that event.
+type TextInputKeyHandler struct {
+	Press func(input.KeyCode, *input.State)
+}
+
+func DispatchTextInputKey(world *ecs.World, d *input.Dispatch) {
+	if d.Event.Kind != input.EventKeyDown {
+		return
+	}
+	focus, _ := world.GetResource[*scene.InputFocus]()
+	if focus == nil || focus.Keyboard == 0 {
+		return
+	}
+	handler := world.GetRef[TextInputKeyHandler](focus.Keyboard)
+	if handler != nil && handler.Press != nil {
+		state, _ := world.GetResource[*input.State]()
+		handler.Press(d.Event.Key, state)
+	}
+}
+
 // TextInputCaret overrides the native IME position for an HTML control.
 type TextInputCaret struct {
 	ControlID string

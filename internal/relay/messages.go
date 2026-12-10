@@ -9,6 +9,8 @@ type Input struct {
 	Text                               string
 	Data                               []byte
 	Answers                            []string
+	DisplayID                          int `json:",omitempty"`
+	TaskID                             int `json:",omitempty"`
 }
 
 type Challenge struct {
@@ -17,7 +19,12 @@ type Challenge struct {
 	Echoes            []bool
 }
 
+type JumpKey struct {
+	Endpoint, Fingerprint string
+}
+
 type Update struct {
+	JumpKey       *JumpKey `json:",omitempty"`
 	Fingerprint   string
 	State         string
 	Error         string
@@ -27,6 +34,25 @@ type Update struct {
 	Clipboard     *string
 	Terminal      []byte
 	Challenge     *Challenge
+	AndroidTabs   *AndroidTabs `json:",omitempty"`
+	AndroidApp    *AndroidApp  `json:",omitempty"`
+}
+
+type AndroidTabs struct {
+	Active   int
+	Displays []AndroidDisplay
+	Error    string `json:",omitempty"`
+}
+
+type AndroidDisplay struct {
+	ID, TaskID int
+	App        string
+}
+
+// Icons are sent once per package, as tightly packed 48×48 RGBA pixels.
+type AndroidApp struct {
+	Package, Label string
+	Icon           []byte `json:",omitempty"`
 }
 
 type Frame struct {

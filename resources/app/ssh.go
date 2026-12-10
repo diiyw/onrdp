@@ -46,7 +46,9 @@ type sshTerminal struct {
 	wheelRemainder   float32
 	mouseModes       map[ansi.Mode]struct{}
 	mouseWheel       float32
+	appCursorKeys    bool
 	selection        sshSelection
+	keyPresses       []sshKeyPress
 	repaint          bool
 	cursorBlinkAt    time.Time
 	cursorBlinkPos   image.Point
@@ -71,6 +73,7 @@ func (m *Mod) renderSSHCredentials() {
 }
 
 func (m *Mod) connectSSH(h store.Host) {
+	dial := m.localJumpDialer(h)
 	keyDir, vault := m.sshHostKeyDir, m.vault
 	m.startSSHTerminal(h, func(ctx context.Context, s *sshTerminal, size image.Point, input <-chan []byte) error {
 		verify := sshclient.HostKeyVerifier(keyDir, func(_ string, fingerprint string) bool {
@@ -85,7 +88,7 @@ func (m *Mod) connectSSH(h store.Host) {
 		if err := h.Validate(); err != nil {
 			return err
 		}
-		cfg := sshclient.Config{
+		cfg := sshclient.Config{Dial: dial,
 			Endpoint: h.Endpoint(), User: h.User, Password: h.Password, KeyPath: h.SSHKeyPath,
 			Challenge: func(name, instruction string, prompts []string, echoes []bool) ([]string, error) {
 				return s.requestChallenge(ctx, name, instruction, prompts, echoes, vault.Settings().SSHOTPPrompts)
@@ -136,16 +139,20 @@ func (m *Mod) startSSHTerminal(h store.Host, run func(context.Context, *sshTermi
 	s.mouseModes = make(map[ansi.Mode]struct{})
 	s.SetCallbacks(vt.Callbacks{
 		EnableMode: func(mode ansi.Mode) {
-			if mode == sshPasteMode {
-				s.clipboard.enabled = true
-			}
 			switch mode {
+			case ansi.ModeCursorKeys:
+				s.appCursorKeys = true
+			case sshPasteMode:
+				s.clipboard.enabled = true
 			case ansi.ModeMouseX10, ansi.ModeMouseNormal, ansi.ModeMouseHighlight, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
 				s.mouseModes[mode] = struct{}{}
 			}
 		},
 		DisableMode: func(mode ansi.Mode) {
-			if mode == sshPasteMode {
+			switch mode {
+			case ansi.ModeCursorKeys:
+				s.appCursorKeys = false
+			case sshPasteMode:
 				s.resetClipboardMode()
 			}
 			if _, tracked := s.mouseModes[mode]; tracked {

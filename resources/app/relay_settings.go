@@ -45,7 +45,8 @@ func (m *Mod) startRelay(settings store.Settings, config store.RelaySettings) er
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(config.IP, strconv.Itoa(config.Port)))
+	address := net.JoinHostPort(config.IP, strconv.Itoa(config.Port))
+	server, err := relay.Listen(address, id, relayService(m.vault, m.sshHostKeyDir, m.window != nil))
 	if err != nil {
 		return i18n.NewError("中转服务监听失败（%s）", err.Error())
 	}
@@ -53,11 +54,11 @@ func (m *Mod) startRelay(settings store.Settings, config store.RelaySettings) er
 	if settings.Relay != config {
 		settings.Relay = config
 		if err := m.vault.SaveSettings(settings); err != nil {
-			listener.Close()
+			server.Close()
 			return err
 		}
 	}
-	m.relaySettings.server = relay.Serve(listener, id, relayService(m.vault, m.sshHostKeyDir, m.window != nil))
+	m.relaySettings.server = server
 	m.relaySettings.key = id.Key()
 	return nil
 }
@@ -84,7 +85,7 @@ func (m *Mod) renderRelaySettings() {
 	status, action := m.tr("中转服务已停止"), m.tr("启动中转服务")
 	if r.server != nil {
 		config := relayDefaults(m.vault.Settings().Relay)
-		status = m.tr("正在监听 %s", net.JoinHostPort(config.IP, strconv.Itoa(config.Port)))
+		status = m.tr("正在监听 %s", net.JoinHostPort(config.IP, strconv.Itoa(config.Port))+"/UDP")
 		action = m.tr("停止中转服务")
 	} else if r.err != nil {
 		status = i18n.ErrorText(m.language, r.err)

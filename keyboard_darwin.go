@@ -16,6 +16,8 @@ static BOOL keyboardFocused(NSWindow *window) {
 }
 
 static uintptr_t monitorWindowKeys(uintptr_t handle, uintptr_t launcherHandle) {
+	// Let held letters generate normal AppKit text input in the terminal.
+	[[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
 	NSWindow *window = (NSWindow *)handle;
 	NSWindow *launcher = (NSWindow *)launcherHandle;
 	// An app-local monitor delivers window events before menu equivalents.

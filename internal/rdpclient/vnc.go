@@ -107,7 +107,14 @@ func (s *vncSession) run(cfg Config) {
 
 func (s *vncSession) attempt(cfg Config) (bool, error) {
 	dialer := net.Dialer{Timeout: vncTimeout}
-	socket, err := dialer.DialContext(s.ctx, "tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
+	endpoint := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	var socket net.Conn
+	var err error
+	if cfg.Dial != nil {
+		socket, err = cfg.Dial(s.ctx, endpoint)
+	} else {
+		socket, err = dialer.DialContext(s.ctx, "tcp", endpoint)
+	}
 	if err != nil {
 		return false, err
 	}

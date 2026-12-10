@@ -31,6 +31,7 @@ func fitSessionFrame(bounds htmlui.Rect, width, height int) (scale, offsetX, off
 // as the surface's image provider. Any other source falls through to the
 // project provider, which keeps the bundled icons working.
 type frameTexture struct {
+	appIcons   map[string]*graphics.Texture
 	previous   htmlui.ImageProvider
 	texture    *graphics.Texture
 	buffer     []byte
@@ -50,10 +51,31 @@ func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*
 	if path == framePath {
 		return f.texture, f.texture != nil
 	}
+	if icon := f.appIcons[source]; icon != nil {
+		return icon, true
+	}
 	if f.previous != nil {
 		return f.previous.ResolveHTMLImage(source, width, height)
 	}
 	return nil, false
+}
+
+func (f *frameTexture) appIconSource(pkg string, pixels *image.RGBA) string {
+	source := "android-app-icon?tab=" + f.tabID + "&pkg=" + pkg
+	if f.appIcons == nil {
+		f.appIcons = make(map[string]*graphics.Texture)
+	}
+	if f.appIcons[source] == nil {
+		f.appIcons[source] = graphics.CreateTextureByImageNoMipmap(pixels)
+	}
+	return source
+}
+
+func (f *frameTexture) releaseAppIcons() {
+	for _, icon := range f.appIcons {
+		icon.Dispose()
+	}
+	clear(f.appIcons)
 }
 
 // Source is the image address for the current texture. It changes exactly when
@@ -158,6 +180,7 @@ func (f *frameTexture) restoreTexture() {
 
 // Dispose releases the GPU texture when the module shuts down.
 func (f *frameTexture) Dispose() {
+	f.releaseAppIcons()
 	f.releaseTexture()
 	f.buffer = nil
 	clear(f.updates[:])

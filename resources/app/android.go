@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/relay"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 )
@@ -137,11 +137,11 @@ func (m *Mod) androidVideoOptions() (scrcpy.VideoOptions, error) {
 
 // Each Android tab owns its decoder and display navigation.
 type androidMirror struct {
+	androidTabList
+	tabsRevision  uint64
 	tools         scrcpy.Tools
 	host          store.Host
-	display       int // most recently requested display
 	run           *mirrorRun
-	displays      []scrcpy.Display
 	scan          chan displayScan
 	cancelScan    context.CancelFunc
 	scans         sync.WaitGroup
@@ -152,18 +152,16 @@ type androidMirror struct {
 	retryAfter    time.Time
 	starting      bool
 	pinned        bool
-	returningHome bool
 	decoder       string
 	history       []int
-	exitResult    chan error
-	cancelExit    context.CancelFunc
-	exitRun       *mirrorRun
+	exitError     error
+	exits         map[int]*androidAppExit
+	details       chan map[string]scrcpy.AppInfo
+	cancelDetails context.CancelFunc
+	retryDetails  map[string]time.Time
 	apkQueue      []string
 	apkResult     chan string
 	cancelAPK     context.CancelFunc
-	message       string
-	picker        bool
-	pickerAnchor  *popupPoint
 	pixels        []byte
 }
 
@@ -186,17 +184,29 @@ type displayScan struct {
 	connectErr error
 }
 
-func (m *Mod) startAndroid(h store.Host) {
+func newAndroidMirror(h store.Host) (*androidMirror, error) {
 	tools, err := scrcpy.Resolve()
+	if err != nil {
+		return nil, err
+	}
+	return &androidMirror{
+		tools: tools, host: h, tabsRevision: 1,
+		androidTabList: androidTabList{displays: []scrcpy.Display{{ID: 0}}},
+	}, nil
+}
+
+func (m *Mod) startAndroid(h store.Host) {
+	mirror, err := newAndroidMirror(h)
 	if err != nil {
 		m.finishAndroid(err)
 		return
 	}
-	m.mirror = &androidMirror{tools: tools, host: h, starting: true, displays: []scrcpy.Display{{ID: 0}}}
+	mirror.starting = true
+	m.mirror = mirror
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	m.route("rdp")
-	m.renderToolbar()
-	m.refreshDisplays()
+	m.renderDisplays()
+	m.mirror.refreshDisplays(m.target.wake)
 }
 
 func (m *Mod) finishAndroid(err error) {
@@ -233,8 +243,6 @@ func (m *Mod) startMirrorRun() {
 	m.pressed = [3]bool{}
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	m.dirty = true
-	m.mirror.message = m.tr("正在连接…")
-	m.renderDisplays()
 }
 
 func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
@@ -244,6 +252,7 @@ func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
 		run.onTap = func() {
 			home, _ := displayByID(mirror.displays, 0)
 			if home.Home {
+				mirror.pinned = false
 				if time.Now().After(run.launchUntil) {
 					run.beforeTap = mirror.displays
 				}
@@ -260,38 +269,32 @@ func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
 	run.native = mirror.tools.Start(target, clipboard, wake)
 }
 
-func (m *Mod) selectDisplay(value string) {
+func (m *Mod) selectDisplay(id int) {
+	tabs := m.androidTabs()
+	if tabs == nil {
+		return
+	}
+	if d, ok := displayByID(tabs.displays, id); id != 0 && (!ok || d.App == "") {
+		return
+	}
+	if client, ok := m.client.(*relayDesktop); ok {
+		m.releaseDesktopInput()
+		client.send(relay.Input{Kind: "android-display", DisplayID: id})
+		m.focusInput = true
+		return
+	}
 	mirror := m.mirror
 	if mirror == nil || mirror.starting {
 		return
 	}
-	if value == "follow" {
-		mirror.returningHome = false
-		mirror.pinned, mirror.picker = false, false
-		if i := slices.IndexFunc(mirror.displays, func(d scrcpy.Display) bool { return d.Focused }); i >= 0 {
-			m.switchAndroidDisplay(mirror.displays[i].ID)
-		}
-		m.refreshDisplays()
-		m.renderDisplays()
-		m.renderToolbar()
-		return
+	mirror.pinned = true
+	m.focusInput = true
+	if mirror.display == id && mirror.run == nil {
+		mirror.retries = 0
+		m.startMirrorRun()
+	} else {
+		m.switchAndroidDisplay(id)
 	}
-	id, err := strconv.Atoi(value)
-	if err != nil || !slices.ContainsFunc(mirror.displays, func(d scrcpy.Display) bool { return d.ID == id }) {
-		return
-	}
-	mirror.pinned, mirror.picker = true, false
-	mirror.returningHome = false
-	m.renderDisplays()
-	m.renderToolbar()
-	if mirror.display == id {
-		if mirror.run == nil {
-			mirror.retries = 0
-			m.startMirrorRun()
-		}
-		return
-	}
-	m.switchAndroidDisplay(id)
 }
 
 func (m *Mod) restartMirror() {
@@ -310,12 +313,9 @@ func (m *Mod) restartMirror() {
 	m.status.State = rdpclient.StateConnecting
 	m.dirty = true
 	mirror.run.native.Close()
-	mirror.message = m.tr("正在切换屏幕…")
-	m.renderDisplays()
 }
 
-func (m *Mod) refreshDisplays() {
-	mirror := m.mirror
+func (mirror *androidMirror) refreshDisplays(wake func()) {
 	if mirror == nil || mirror.scan != nil {
 		return
 	}
@@ -328,7 +328,6 @@ func (m *Mod) refreshDisplays() {
 	if run := mirror.run; run != nil && !run.cancelledForSwitch && time.Now().Before(run.launchUntil) {
 		beforeTap = run.beforeTap
 	}
-	wake := m.target.wake
 	mirror.scans.Go(func() {
 		defer cancel()
 		result := displayScan{display: display}
@@ -366,7 +365,21 @@ func (m *Mod) syncMirror() {
 		}
 		m.renderDisplays()
 	}
-	m.syncDisplayNavigation()
+	revision, deadline := mirror.tabsRevision, mirror.nextScan
+	if next := mirror.pollDisplays(m.target.wake); next != mirror.display {
+		m.switchAndroidDisplay(next)
+	}
+	if !mirror.retryAfter.IsZero() && !time.Now().Before(mirror.retryAfter) {
+		m.startMirrorRun()
+	}
+	if mirror.nextScan != deadline && m.host.WakeAt != nil {
+		m.host.WakeAt(mirror.nextScan)
+	}
+	mirror.syncAppDetails(m.target.wake)
+	if revision != mirror.tabsRevision {
+		m.renderDisplays()
+		m.dirty = true
+	}
 	m.syncAndroidAPKs()
 	run := mirror.run
 	if run == nil {
@@ -374,7 +387,7 @@ func (m *Mod) syncMirror() {
 	}
 	done, err := run.native.State()
 	if done {
-		if run == mirror.exitRun && !run.cancelledForSwitch {
+		if mirror.exits[run.display] != nil && !run.cancelledForSwitch {
 			// Removing an app display can end the stream before adb replies.
 			return
 		}
@@ -386,18 +399,17 @@ func (m *Mod) syncMirror() {
 			if mirror.retries < 2 {
 				mirror.retries++
 				mirror.retryAfter = time.Now().Add(time.Duration(mirror.retries) * time.Second)
-				mirror.message = m.tr("正在连接…")
 				m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 			} else {
-				mirror.message = i18n.ErrorText(m.language, err)
 				m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
-				mirror.picker = true
-				mirror.pickerAnchor = nil
 				m.toolbar.collapsed = false
 			}
 			m.dirty = true
-			m.refreshDisplays()
+			m.mirror.refreshDisplays(m.target.wake)
 			m.renderDisplays()
+		} else if run.display != 0 {
+			mirror.pinned = true
+			m.switchAndroidDisplay(0)
 		} else {
 			m.finishAndroid(err)
 		}
@@ -423,59 +435,24 @@ func (m *Mod) syncMirror() {
 	m.applySessionFrame([]rdpclient.Region{region}, width, height, 0)
 	if m.status.State != rdpclient.StateConnected {
 		mirror.retries = 0
-		mirror.message = ""
 		m.status.State = rdpclient.StateConnected
 		m.dirty = true
 		mirror.decoder = decoder
-		if mirror.returningHome && run.display == 0 {
-			m.pressAndroidButton("home")
-		}
 		// A wireless connection has an addressable ADB transport after startup.
-		m.refreshDisplays()
+		m.mirror.refreshDisplays(m.target.wake)
 		m.renderDisplays()
 	}
-}
-
-func (m *Mod) renderDisplays() {
-	mirror := m.mirror
-	list := m.node("screens-list")
-	list.Clear()
-	m.appendDisplayOption("follow", m.tr("跟随当前激活屏幕"), !mirror.pinned)
-	for _, display := range mirror.displays {
-		name := m.tr("显示屏 %d", display.ID)
-		if display.Name != "" {
-			name += " · " + display.Name
-		}
-		if display.App != "" {
-			name += " · " + display.App
-		}
-		if display.Focused {
-			name += " · " + m.tr("当前激活")
-		}
-		m.appendDisplayOption(strconv.Itoa(display.ID), name, mirror.pinned && mirror.display == display.ID)
-	}
-	m.text("screens-status", mirror.message)
-	m.hide("screens-status", mirror.message == "")
-}
-
-func (m *Mod) appendDisplayOption(value, name string, selected bool) {
-	button := m.node("language-template").Clone()
-	button.SetAttribute("id", "display:"+value)
-	setNode(button, "language-name", name)
-	button.SetAttribute("aria-pressed", strconv.FormatBool(selected))
-	if selected {
-		button.SetAttribute("class", "language-option selected")
-		setNode(button, "language-mark", "✓")
-	}
-	m.node("screens-list").Append(button)
 }
 
 func (mirror *androidMirror) close() {
 	if mirror.cancelAPK != nil {
 		mirror.cancelAPK()
 	}
-	if mirror.cancelExit != nil {
-		mirror.cancelExit()
+	for _, exit := range mirror.exits {
+		exit.cancel()
+	}
+	if mirror.cancelDetails != nil {
+		mirror.cancelDetails()
 	}
 	if mirror.cancelScan != nil {
 		mirror.cancelScan()

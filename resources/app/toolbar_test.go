@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/scrcpy"
 )
 
 func TestToolbarHoverFollowsPointerBetweenButtons(t *testing.T) {
@@ -57,9 +59,9 @@ func TestToolbarHoverFollowsPointerBetweenButtons(t *testing.T) {
 		world.AdvanceMessages()
 	}
 	frame(500, 100)
-	buttons := []string{"rdp-toolbar-toggle", "screens-toggle", "rdp-info-toggle"}
+	buttons := []string{"rdp-toolbar-toggle", "rdp-reconnect", "rdp-info-toggle"}
 	for _, step := range []struct{ button, hint string }{
-		{"screens-toggle", "切换屏幕"},
+		{"rdp-reconnect", "重连"},
 		{"rdp-toolbar-toggle", "收起工具条"},
 		{"rdp-info-toggle", "连接信息"},
 		{},
@@ -143,24 +145,60 @@ func TestToolbarBlocksRemoteButtonsAndReleasesExistingDrags(t *testing.T) {
 }
 
 func TestAndroidToolbarAppScreenControls(t *testing.T) {
-	c, m := mountFixture(t)
-	m.mirror = &androidMirror{display: 47, picker: true}
+	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	icon := image.NewRGBA(image.Rect(0, 0, 48, 48))
+	m.mirror = &androidMirror{androidTabList: androidTabList{display: 47,
+		displays: []scrcpy.Display{{ID: 0}, {ID: 22}, {ID: 47, App: "example.chat", TaskID: 72}},
+		apps:     map[string]scrcpy.AppInfo{"example.chat": {Label: "Chat", Icon: icon}},
+	}}
 	m.status.State = rdpclient.StateConnected
 	m.route("rdp")
+	m.renderDisplays()
 	if err := c.Content().SyncHTML(); err != nil {
 		t.Fatal(err)
 	}
-	refresh, _ := m.node("screens-refresh").Bounds()
-	if refresh.Width != 28 || refresh.Height != 28 {
-		t.Fatalf("display refresh button bounds = %+v", refresh)
+	root, _ := c.Content().HTMLRoot(c.Content().Root())
+	list, _ := root.FindByID("android-tabs")
+	markup, _ := list.Serialize()
+	if strings.Contains(markup, "display:22") || strings.Contains(markup, "display:0") ||
+		!strings.Contains(markup, "Chat") || !strings.Contains(markup, "android-app-icon?") {
+		t.Fatalf("unexpected toolbar tabs %s", markup)
 	}
-	toggle, _ := m.node("rdp-toolbar-toggle").Bounds()
-	screens, _ := m.node("screens-toggle").Bounds()
-	if screens.Width != 28 || screens.Y != toggle.Y || screens.X != toggle.X+toggle.Width+2 {
-		t.Fatalf("expected display picker next to toolbar toggle: toggle=%+v screens=%+v", toggle, screens)
+	if texture, ok := m.frame.ResolveHTMLImage(m.frame.appIconSource("example.chat", icon), 16, 16); !ok || texture == nil {
+		t.Fatal("app icon did not resolve")
 	}
-	if _, ok := m.root.FindByID("android-exit-app"); ok {
-		t.Fatal("close app button still exists in the toolbar")
+	button, _ := m.root.FindByID("display:47")
+	app, _ := button.Bounds()
+	toolbar, _ := m.node("rdp-toolbar").Bounds()
+	if app.Width <= 20 || !containsPoint(toolbar, app.X+app.Width/2, app.Y+app.Height/2) {
+		t.Fatalf("app tab outside toolbar: tab=%+v, toolbar=%+v", app, toolbar)
+	}
+
+	state, frame := launcherFrames(t, runtime, world)
+	for _, dark := range []bool{false, true} {
+		m.applyTheme(dark)
+		frame()
+		for _, id := range []string{"display:47", "close-app:47:72:example.chat"} {
+			node, _ := m.root.FindByID(id)
+			bounds, _ := node.Bounds()
+			x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+			state.MoveMouse(x, y)
+			for _, pressed := range []bool{false, true} {
+				if pressed {
+					state.PressMouse(input.MouseLeft, x, y)
+				}
+				frame()
+				frame()
+				entity, _ := c.Content().HTMLControl(c.Content().Root(), id)
+				sprite := world.GetRef[scene.Sprite2D](entity)
+				if sprite == nil || sprite.Shape.Fill.A != 0 {
+					t.Fatalf("%s painted over the tab background (dark=%t, pressed=%t)", id, dark, pressed)
+				}
+			}
+			state.MoveMouse(500, 100)
+			state.ReleaseMouse(input.MouseLeft, 500, 100)
+			frame()
+		}
 	}
 }
 

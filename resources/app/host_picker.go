@@ -8,28 +8,46 @@ import (
 
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
+
+	"onrdp/internal/store"
 )
 
 type pickerHost struct{ id, name string }
 
 type hostPicker struct {
-	groups map[string][]pickerHost
-	group  string
+	trigger string
+	groups  map[string][]pickerHost
+	group   string
 }
 
-func (m *Mod) openHostPicker(c *module.Context) {
+func (m *Mod) openHostPicker(trigger string, at popupPoint) {
+	m.closeHostPicker()
+	if trigger == "jump-choose" && (m.page != "edit" || !m.jumpEnabled || !m.draft.SupportsSSHJump()) {
+		return
+	}
 	m.releaseDesktopInput()
 	groups := make(map[string][]pickerHost)
+	emptyLabel := "尚未添加主机"
 	hosts := m.libraryBook().Hosts
+	if trigger == "jump-choose" {
+		emptyLabel = "没有可选的 SSH 主机"
+	}
 	for _, host := range hosts {
-		groups[host.Group] = append(groups[host.Group], pickerHost{host.ID, host.Name})
+		item := pickerHost{"pick-host:" + host.ID, host.Name}
+		if trigger == "jump-choose" {
+			if host.Protocol != store.SSH || host.ID == m.draft.ID {
+				continue
+			}
+			item = pickerHost{"pick-jump:" + host.ID, sshHostLabel(host)}
+		}
+		groups[host.Group] = append(groups[host.Group], item)
 	}
 	for _, members := range groups {
 		slices.SortStableFunc(members, func(a, b pickerHost) int {
 			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 	}
-	m.picker = &hostPicker{groups: groups}
+	m.picker = &hostPicker{trigger: trigger, groups: groups}
 	items := m.node("picker-items")
 	items.Clear()
 	rows := len(groups[""])
@@ -47,12 +65,15 @@ func (m *Mod) openHostPicker(c *module.Context) {
 	shell, _ := m.node("shell").Bounds()
 	width := min(float32(184), shell.Width/2-2)
 	height := min(menuHeight(max(rows, 1)), shell.Height-44)
-	m.placePopup("picker-menus", m.popupAnchor(c, "new-tab"), width, height)
-	m.node("new-tab").SetAttribute("aria-expanded", "true")
-	m.hide("picker-empty", len(hosts) != 0)
+	m.placePopup("picker-menus", at, width, height)
+	m.node("picker-menu").SetAttribute("aria-labelledby", trigger)
+	m.node(trigger).SetAttribute("aria-expanded", "true")
+	m.text("picker-empty", m.tr(emptyLabel))
+	m.hide("picker-empty", rows != 0)
 	m.hide("picker-submenu", true)
 	m.hide("host-picker", false)
 	m.hideToolbarTooltip()
+	m.dirty = true
 }
 
 func (m *Mod) pickerItem(id, label string) module.HTMLNode {
@@ -65,7 +86,7 @@ func (m *Mod) pickerItem(id, label string) module.HTMLNode {
 
 func (m *Mod) appendPickerHosts(list module.HTMLNode, hosts []pickerHost) {
 	for _, host := range hosts {
-		list.Append(m.pickerItem("pick-host:"+host.id, host.name))
+		list.Append(m.pickerItem(host.id, host.name))
 	}
 }
 
@@ -82,7 +103,7 @@ func (m *Mod) pickerPointer(c *module.Context, event module.Input) {
 	case scene.InputEventEnter, scene.InputEventMove:
 		if group, ok := strings.CutPrefix(event.HTMLID, "pick-group:"); ok {
 			m.showPickerGroup(c, group)
-		} else if m.picker.group != "" && strings.HasPrefix(event.HTMLID, "pick-host:") {
+		} else if m.picker.group != "" && (strings.HasPrefix(event.HTMLID, "pick-host:") || strings.HasPrefix(event.HTMLID, "pick-jump:")) {
 			if _, ok := m.node("picker-items").FindByID(event.HTMLID); ok {
 				m.showPickerGroup(c, "")
 			}
@@ -140,7 +161,8 @@ func (m *Mod) closeHostPicker() {
 	if m.picker == nil {
 		return
 	}
+	m.node(m.picker.trigger).SetAttribute("aria-expanded", "false")
 	m.picker = nil
 	m.hide("host-picker", true)
-	m.node("new-tab").SetAttribute("aria-expanded", "false")
+	m.dirty = true
 }

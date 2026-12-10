@@ -56,6 +56,7 @@ func (m *Mod) renderLists() {
 	relayed := m.relayBrowser.visible
 	m.hide("sidebar-add", relayed)
 	m.hide("detail-edit", relayed)
+	m.hide("detail-delete", relayed)
 	m.hide("empty-add", relayed || len(hosts) > 0)
 	m.hide("host-relay-source", !relayed || m.relayBrowser.connection == nil)
 	if relayed && m.relayBrowser.connection != nil {
@@ -310,13 +311,15 @@ func (m *Mod) renderTabs(hosts []store.Host) {
 			}
 			h = hosts[index]
 		}
+		android := tab.androidTabs()
+		active := m.page == "rdp" && m.connectionTab == tab && (android == nil || android.display == 0)
 		row := m.node("tab-template").Clone()
 		row.SetAttribute("id", "tab-item:"+h.ID)
-		row.SetAttribute("data-active", strconv.FormatBool(m.page == "rdp" && m.connectionTab == tab))
+		row.SetAttribute("data-active", strconv.FormatBool(active))
 		button, _ := row.FindByID("tab-name")
 		button.SetAttribute("id", "tab:"+h.ID)
 		button.SetAttribute("title", h.Name)
-		button.SetAttribute("aria-selected", strconv.FormatBool(m.page == "rdp" && m.connectionTab == tab))
+		button.SetAttribute("aria-selected", strconv.FormatBool(active))
 		button.SetAttribute("aria-label", h.Name)
 		setNode(row, "tab-label", h.Name)
 		initial, _, _, _ := uniseg.FirstGraphemeClusterInString(strings.TrimSpace(h.Name), -1)

@@ -1,6 +1,7 @@
 package rdpclient
 
 /*
+#cgo windows LDFLAGS: -lws2_32
 #cgo pkg-config: freerdp3 freerdp-client3 winpr3
 #include <stdlib.h>
 #include "native.h"
@@ -9,12 +10,16 @@ void onrdp_init(void);
 import "C"
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"runtime"
 	"runtime/cgo"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,11 +42,14 @@ type inputEvent struct {
 // The Go framebuffer belongs to paintMu and survives native disconnect teardown.
 type nativeSession struct {
 	owner         *Client
+	ctx           context.Context
+	cancel        context.CancelFunc
+	dial          func(context.Context, string) (net.Conn, error)
+	dialErr       error // written only on the FreeRDP worker thread
 	nativeMu      sync.Mutex
 	native        *C.onrdp_context
 	queueMu       sync.Mutex
 	queue         []inputEvent
-	done          chan struct{}
 	stopped       chan struct{}
 	once          sync.Once
 	pixels        []byte
@@ -51,7 +59,8 @@ type nativeSession struct {
 }
 
 func newNativeSession(c *Client) *nativeSession {
-	return &nativeSession{owner: c, done: make(chan struct{}), stopped: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &nativeSession{owner: c, ctx: ctx, cancel: cancel, stopped: make(chan struct{})}
 }
 
 func (s *nativeSession) run(cfg Config) {
@@ -59,6 +68,9 @@ func (s *nativeSession) run(cfg Config) {
 		cfg.Port = 3389
 	}
 	defer close(s.stopped)
+	defer s.cancel()
+	s.dial = cfg.Dial
+	defer func() { s.dial = nil }()
 	// Callbacks and input dispatch stay on the worker's native thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -67,7 +79,7 @@ func (s *nativeSession) run(cfg Config) {
 	everConnected := false
 	for {
 		select {
-		case <-s.done:
+		case <-s.ctx.Done():
 			return
 		default:
 		}
@@ -96,7 +108,7 @@ func (s *nativeSession) run(cfg Config) {
 		}
 		timer := time.NewTimer(delay)
 		select {
-		case <-s.done:
+		case <-s.ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
@@ -125,7 +137,7 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	ctx := C.onrdp_new(C.uintptr_t(handle), host, C.int(clamp(cfg.Port, 1, 65535)), user, password, domain,
 		C.int(cfg.Width), C.int(cfg.Height), boolInt(cfg.Clipboard), boolInt(cfg.Console),
 		C.int(cfg.Quality.colorDepth()), boolInt(cfg.RDPEffects.reduced(cfg.Quality)),
-		boolInt(!cfg.RDPBitmapOnly && os.Getenv("ONRDP_HW_DECODE") != "0"))
+		boolInt(!cfg.RDPBitmapOnly && os.Getenv("ONRDP_HW_DECODE") != "0"), boolInt(cfg.Dial != nil))
 	C.free(unsafe.Pointer(host))
 	C.free(unsafe.Pointer(user))
 	C.free(unsafe.Pointer(password))
@@ -135,7 +147,7 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	}
 	s.nativeMu.Lock()
 	select {
-	case <-s.done:
+	case <-s.ctx.Done():
 		s.nativeMu.Unlock()
 		C.onrdp_free(ctx)
 		return errSessionClosed, false, false
@@ -146,8 +158,14 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	s.queueMu.Lock()
 	s.queue = nil // Never replay key/button events from a disconnected session.
 	s.queueMu.Unlock()
+	s.dialErr = nil
 	retryable := C.onrdp_run(ctx) != 0
 	err := fmt.Errorf("FreeRDP: %s", C.GoString(C.onrdp_error(ctx)))
+	if s.dialErr != nil {
+		err = s.dialErr
+		var networkErr net.Error
+		retryable = errors.As(err, &networkErr) || errors.Is(err, io.EOF)
+	}
 	s.nativeMu.Lock()
 	s.native = nil
 	C.onrdp_free(ctx)
@@ -159,6 +177,67 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	return err, connected, retryable
 }
 
+//export goRDPDial
+func goRDPDial(handle C.uintptr_t, host *C.char, port C.int) C.int {
+	s := cgo.Handle(handle).Value().(*nativeSession)
+	if s.dialErr != nil {
+		return -1
+	}
+	endpoint := net.JoinHostPort(C.GoString(host), strconv.Itoa(int(port)))
+	remote, err := s.dial(s.ctx, endpoint)
+	if err != nil {
+		s.dialErr = err
+		return -1
+	}
+	fd, err := bridgeNativeSocket(s.ctx, remote)
+	if err != nil {
+		remote.Close()
+		s.dialErr = err
+		return -1
+	}
+	return fd
+}
+
+// FreeRDP takes ownership of a native TCP socket. Pair it with the forwarded
+// stream, accepting only the socket we just created, then close the listener.
+func bridgeNativeSocket(ctx context.Context, remote net.Conn) (C.int, error) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return -1, err
+	}
+	defer listener.Close()
+	stopAccept := context.AfterFunc(ctx, func() { listener.Close() })
+	defer stopAccept()
+	var peerPort C.int
+	fd := C.onrdp_loopback_socket(C.int(listener.Addr().(*net.TCPAddr).Port), &peerPort)
+	if fd < 0 {
+		return -1, errors.New("FreeRDP: cannot create forwarding socket")
+	}
+	for {
+		local, err := listener.AcceptTCP()
+		if err != nil {
+			C.onrdp_close_socket(fd)
+			return -1, err
+		}
+		peer := local.RemoteAddr().(*net.TCPAddr)
+		if peer.Port != int(peerPort) || !peer.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+			local.Close()
+			continue
+		}
+		go func() {
+			defer local.Close()
+			defer remote.Close()
+			io.Copy(local, remote)
+		}()
+		go func() {
+			defer local.Close()
+			defer remote.Close()
+			io.Copy(remote, local)
+		}()
+		return fd, nil
+	}
+}
+
 func boolInt(v bool) C.int {
 	if v {
 		return 1
@@ -168,7 +247,7 @@ func boolInt(v bool) C.int {
 
 func (s *nativeSession) Close() error {
 	s.once.Do(func() {
-		close(s.done)
+		s.cancel()
 		s.nativeMu.Lock()
 		if s.native != nil {
 			C.onrdp_abort(s.native)
@@ -184,7 +263,7 @@ func (s *nativeSession) Close() error {
 func (s *nativeSession) enqueue(e inputEvent) error {
 	s.queueMu.Lock()
 	select {
-	case <-s.done:
+	case <-s.ctx.Done():
 		s.queueMu.Unlock()
 		return errSessionClosed
 	default:
@@ -357,7 +436,7 @@ func goRDPFrame(handle C.uintptr_t, buffer unsafe.Pointer, width, height, stride
 func goRDPInput(handle C.uintptr_t, ctx *C.onrdp_context) C.int {
 	s := cgo.Handle(handle).Value().(*nativeSession)
 	select {
-	case <-s.done:
+	case <-s.ctx.Done():
 		return 0
 	default:
 	}

@@ -467,24 +467,53 @@ func TestSaveRejectsIncompleteHost(t *testing.T) {
 
 // Deleting a host must remove it from the vault and clear the selection.
 func TestDeleteSelectedHost(t *testing.T) {
-	context, mod := mountFixture(t)
-	mod.edit(context, "")
-	mod.fields["name"] = "Office"
-	mod.fields["address"] = "10.0.0.7"
-	mod.fields["user"] = "alice"
-	mod.fields["password"] = "secret"
-	mod.save(context)
-	host := mod.vault.Snapshot().Hosts[0]
+	for _, button := range []string{"detail-delete", "edit-delete"} {
+		t.Run(button, func(t *testing.T) {
+			context, mod, runtime, world := mountRuntimeWorldSize(t, fixtureWidth, fixtureHeight)
+			host := store.Host{ID: "office", Name: "Office", Address: "office.local", Port: 3389, User: "alice", Password: "test-password"}
+			if err := mod.vault.SaveHost(host); err != nil {
+				t.Fatal(err)
+			}
+			mod.renderLists()
+			state, frame := launcherFrames(t, runtime, world)
+			click := func(id string) {
+				t.Helper()
+				frame()
+				bounds, ok := mod.node(id).Bounds()
+				if !ok || bounds.Width <= 0 || bounds.Height <= 0 {
+					t.Fatalf("%s has no visible bounds: %+v", id, bounds)
+				}
+				x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+				state.MoveMouse(x, y)
+				frame()
+				state.PressMouse(input.MouseLeft, x, y)
+				frame()
+				state.ReleaseMouse(input.MouseLeft, x, y)
+				frame()
+				frame()
+			}
+			if button == "edit-delete" {
+				click("detail-edit")
+			}
 
-	mod.edit(context, host.ID)
-	mod.libraryHost = host.ID
-	mod.requestConfirm("delete", "删除这台主机？", "本机会移除主机及其登录凭据。")
-	mod.confirmed(context)
-	if hosts := mod.vault.Snapshot().Hosts; len(hosts) != 0 {
-		t.Fatalf("host survived deletion: %+v", hosts)
-	}
-	if mod.libraryHost != "" {
-		t.Fatalf("selection survived deletion: %q", mod.libraryHost)
+			click(button)
+			if _, hidden := attribute(context, "confirm-modal", "hidden"); hidden {
+				t.Fatal("delete did not open the confirmation dialog")
+			}
+			click("confirm-cancel")
+			if _, ok := mod.findHost(host.ID); !ok {
+				t.Fatal("cancelling removed the host")
+			}
+
+			click(button)
+			click("confirm-ok")
+			if _, ok := mod.findHost(host.ID); ok {
+				t.Fatal("host survived deletion")
+			}
+			if mod.libraryHost != "" || mod.page != "hosts" {
+				t.Fatalf("after deletion, selection = %q, page = %q", mod.libraryHost, mod.page)
+			}
+		})
 	}
 }
 

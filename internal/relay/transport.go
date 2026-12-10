@@ -1,4 +1,4 @@
-// Package relay carries OnRDP host catalogs and interactive sessions over TLS.
+// Package relay carries OnRDP host catalogs and interactive sessions over QUIC.
 package relay
 
 import (
@@ -17,16 +17,20 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strconv"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"onrdp/internal/i18n"
 )
 
 const (
 	DefaultPort      = 8766
-	protocol         = "onrdp-relay/1"
+	protocol         = "onrdp-relay/2"
 	handshakeTimeout = 10 * time.Second
+	writeTimeout     = 15 * time.Second
 	MaxPacket        = 2 << 20
 )
 
@@ -51,8 +55,9 @@ type Catalog struct {
 }
 
 type request struct {
-	Token  [32]byte
-	HostID string
+	JumpKeyPrompt bool `json:",omitempty"`
+	Token         [32]byte
+	HostID        string
 }
 
 type response struct {
@@ -61,14 +66,41 @@ type response struct {
 }
 
 type Conn struct {
-	net.Conn
-	reader  *bufio.Reader
-	writer  *bufio.Writer
-	writeMu sync.Mutex
+	jumpKeyPrompt bool
+	raw           *quic.Conn
+	stream        *quic.Stream
+	reader        *bufio.Reader
+	writer        *bufio.Writer
+	writeMu       sync.Mutex
 }
 
-func newConn(conn net.Conn) *Conn {
-	return &Conn{Conn: conn, reader: bufio.NewReader(conn), writer: bufio.NewWriter(conn)}
+func newConn(raw *quic.Conn, stream *quic.Stream) *Conn {
+	return &Conn{raw: raw, stream: stream, reader: bufio.NewReader(stream), writer: bufio.NewWriter(stream)}
+}
+
+// SupportsJumpKeyPrompt reports whether the requesting client can display the
+// forwarding server's identity and return a separate trust decision.
+func (c *Conn) SupportsJumpKeyPrompt() bool { return c.jumpKeyPrompt }
+
+func (c *Conn) Close() {
+	_ = c.raw.CloseWithError(0, "")
+}
+
+func (c *Conn) finish() {
+	// Give the client time to read the final response and close the connection.
+	// Closing a QUIC connection immediately can discard queued stream data.
+	c.writeMu.Lock()
+	err := c.stream.Close()
+	c.writeMu.Unlock()
+	if err != nil {
+		return
+	}
+	timer := time.NewTimer(writeTimeout)
+	defer timer.Stop()
+	select {
+	case <-c.raw.Context().Done():
+	case <-timer.C:
+	}
 }
 
 // Send serializes writers. Receive belongs to a single reader.
@@ -82,7 +114,7 @@ func (c *Conn) Send(v any) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if err := c.SetWriteDeadline(time.Now().Add(handshakeTimeout)); err != nil {
+	if err := c.stream.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
 	header := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
@@ -157,65 +189,110 @@ func (id Identity) Key() string {
 }
 
 type Server struct {
-	listener net.Listener
-	ctx      context.Context
-	cancel   context.CancelFunc
+	listener  *quic.Listener
+	socket    net.PacketConn
+	cancel    context.CancelFunc
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 type Service struct {
 	List func() Catalog
 	// Prepare resolves the host before the server acknowledges the request.
-	// The returned function owns the session until it finishes.
+	// The returned function handles the session. The server closes the connection
+	// after the client has had time to receive the final messages.
 	Prepare func(string) (func(context.Context, *Conn), bool)
 }
 
-func Serve(listener net.Listener, id Identity, service Service) *Server {
-	ctx, cancel := context.WithCancel(context.Background())
+func Listen(address string, id Identity, service Service) (*Server, error) {
+	socket, err := net.ListenPacket("udp", address)
+	if err != nil {
+		return nil, err
+	}
 	config := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{protocol}, Certificates: []tls.Certificate{id.certificate}}
-	s := &Server{listener: listener, ctx: ctx, cancel: cancel}
-	go s.serve(config, id.token, service)
-	return s
+	listener, err := quic.Listen(socket, config, quicConfig(1))
+	if err != nil {
+		_ = socket.Close()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{listener: listener, socket: socket, cancel: cancel, done: make(chan struct{})}
+	go s.serve(ctx, id.token, service)
+	return s, nil
+}
+
+func quicConfig(incomingStreams int64) *quic.Config {
+	return &quic.Config{
+		MaxIdleTimeout:        45 * time.Second,
+		KeepAlivePeriod:       10 * time.Second,
+		MaxIncomingStreams:    incomingStreams,
+		MaxIncomingUniStreams: -1,
+	}
 }
 
 func (s *Server) Close() {
-	s.cancel()
-	_ = s.listener.Close()
+	s.closeOnce.Do(func() {
+		s.cancel()
+		<-s.done
+		_ = s.listener.Close()
+		_ = s.socket.Close()
+	})
 }
 
-func (s *Server) serve(config *tls.Config, token [32]byte, service Service) {
-	// Bound concurrent TLS handshakes separately from running sessions.
-	handshakes := make(chan struct{}, 16)
+func (s *Server) serve(ctx context.Context, token [32]byte, service Service) {
+	defer close(s.done)
+	var closing sync.WaitGroup
+	defer closing.Wait()
+
+	// Keep capacity for catalog and setup requests even when all sessions are in use.
+	connections := make(chan struct{}, 32)
 	sessions := make(chan struct{}, 16)
-	for {
-		conn, err := s.listener.Accept()
+	for ctx.Err() == nil {
+		raw, err := s.listener.Accept(ctx)
 		if err != nil {
 			return
 		}
 		select {
-		case handshakes <- struct{}{}:
-			go s.handle(newConn(tls.Server(conn, config)), handshakes, sessions, token, service)
+		case connections <- struct{}{}:
+			closing.Add(1)
+			closeConn := func() {
+				defer closing.Done()
+				_ = raw.CloseWithError(0, "")
+			}
+			stop := context.AfterFunc(ctx, closeConn)
+			go func() {
+				defer func() {
+					if stop() {
+						closeConn()
+					}
+					<-connections
+				}()
+				s.handle(raw, sessions, token, service)
+			}()
 		default:
-			_ = conn.Close()
+			_ = raw.CloseWithError(0, "")
 		}
 	}
 }
 
-func (s *Server) handle(c *Conn, handshakes, sessions chan struct{}, token [32]byte, service Service) {
-	defer c.Close()
-	stop := context.AfterFunc(s.ctx, func() { c.Close() })
-	defer stop()
-
-	_ = c.SetDeadline(time.Now().Add(handshakeTimeout))
-	var req request
-	tlsConn := c.Conn.(*tls.Conn)
-	err := tlsConn.HandshakeContext(s.ctx)
-	if err == nil && tlsConn.ConnectionState().NegotiatedProtocol == protocol {
-		err = c.Receive(&req, 4096)
-	}
-	<-handshakes
-	if err != nil || tlsConn.ConnectionState().NegotiatedProtocol != protocol {
+func (s *Server) handle(raw *quic.Conn, sessions chan struct{}, token [32]byte, service Service) {
+	ctx, cancel := context.WithTimeout(raw.Context(), handshakeTimeout)
+	deadline, _ := ctx.Deadline()
+	stream, err := raw.AcceptStream(ctx)
+	cancel()
+	if err != nil {
 		return
 	}
+	c := newConn(raw, stream)
+	_ = stream.SetReadDeadline(deadline)
+	var req request
+	if err := c.Receive(&req, 4096); err != nil {
+		return
+	}
+	if raw.Context().Err() != nil {
+		return
+	}
+	defer c.finish()
 	if subtle.ConstantTimeCompare(token[:], req.Token[:]) != 1 {
 		_ = c.Send(response{Error: "key"})
 		return
@@ -239,8 +316,9 @@ func (s *Server) handle(c *Conn, handshakes, sessions chan struct{}, token [32]b
 	if err := c.Send(response{}); err != nil {
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
-	run(s.ctx, c)
+	_ = stream.SetReadDeadline(time.Time{})
+	c.jumpKeyPrompt = req.JumpKeyPrompt
+	run(raw.Context(), c)
 }
 
 type Peer struct {
@@ -272,9 +350,18 @@ func (p Peer) Open(ctx context.Context, id string) (*Conn, error) {
 	return c, err
 }
 
-func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
-	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-	defer cancel()
+func (p Peer) dial(ctx context.Context) (*quic.Conn, error) {
+	host, port, err := net.SplitHostPort(p.Address)
+	if err != nil || host == "" {
+		return nil, ErrConnection
+	}
+	if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {
+		return nil, ErrConnection
+	}
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, ErrConnection
+	}
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{protocol},
 		// The connection key pins the relay's Ed25519 public key independently
@@ -292,27 +379,51 @@ func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
 			return nil
 		},
 	}
-	dialer := tls.Dialer{Config: config}
-	raw, err := dialer.DialContext(ctx, "tcp", p.Address)
-	if err != nil {
-		if errors.Is(err, ErrKey) {
-			return nil, response{}, ErrKey
+	qconf := quicConfig(-1)
+	deadline, _ := ctx.Deadline()
+	for i, address := range addresses {
+		if ctx.Err() != nil {
+			break
 		}
-		return nil, response{}, ErrConnection
+		// Leave time for the remaining addresses when a DNS result is unreachable.
+		attempt, cancel := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addresses)-i))
+		raw, err := quic.DialAddr(attempt, net.JoinHostPort(address.String(), port), config, qconf)
+		cancel()
+		if err == nil {
+			return raw, nil
+		}
+		if errors.Is(err, ErrKey) {
+			return nil, ErrKey
+		}
 	}
-	conn := newConn(raw)
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	return nil, ErrConnection
+}
+
+func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
+	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	raw, err := p.dial(ctx)
+	if err != nil {
+		return nil, response{}, err
+	}
+	closeConn := func() { _ = raw.CloseWithError(0, "") }
+	stop := context.AfterFunc(ctx, closeConn)
 	defer stop()
 	ok := false
 	defer func() {
 		if !ok {
-			conn.Close()
+			closeConn()
 		}
 	}()
+	stream, err := raw.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, response{}, ErrConnection
+	}
+	conn := newConn(raw, stream)
 	deadline, _ := ctx.Deadline()
-	_ = conn.SetDeadline(deadline)
+	_ = stream.SetReadDeadline(deadline)
 	var reply response
-	if err := conn.Send(request{Token: [32]byte(p.key[32:]), HostID: id}); err != nil {
+	if err := conn.Send(request{Token: [32]byte(p.key[32:]), HostID: id, JumpKeyPrompt: true}); err != nil {
 		return nil, reply, ErrConnection
 	}
 	if err := conn.Receive(&reply, MaxPacket); err != nil {
@@ -332,7 +443,7 @@ func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
 	if !stop() || ctx.Err() != nil {
 		return nil, reply, ErrConnection
 	}
-	_ = conn.SetDeadline(time.Time{})
+	_ = stream.SetReadDeadline(time.Time{})
 	ok = true
 	return conn, reply, nil
 }

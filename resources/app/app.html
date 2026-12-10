@@ -77,7 +77,7 @@ h3{font-size:14px}
 .page-scroll,.form-content{flex:1;min-height:0;overflow-y:auto}
 /* Bind every editor control to the scroll area before optional fields expand it. */
 .form-content{overflow-y:scroll}
-.page-scroll,.form-content,.screens-panel{scrollbar-color:#a2a5ae #f1f1f3;scrollbar-width:thin}
+.page-scroll,.form-content{scrollbar-color:#a2a5ae #f1f1f3;scrollbar-width:thin}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:52px 18px 54px}
 .empty-art{display:flex;align-items:center;justify-content:center;width:54px;height:48px;margin-bottom:14px;background:#e8edff;border:1px solid #647dcc;border-radius:12px}
 .empty-icon{width:26px;height:26px}
@@ -115,10 +115,7 @@ h3{font-size:14px}
 .toggle[aria-checked="true"] .check-box span{display:block}
 .toggle:hover .check-box{border-color:#365bc1}
 
-.screens-panel{width:100%;margin-top:5px;padding:6px;max-height:45vh;overflow-y:auto}
 .screens-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-.screens-panel .form-help{margin:4px 0 8px}
-.screens-panel .language-option{width:100%;height:auto;min-height:32px;padding:4px 10px;justify-content:space-between;text-align:left}
 .theme-options{margin-bottom:22px}
 .theme-options button{flex:1}
 .protocol-picker{margin-bottom:20px}
@@ -140,10 +137,10 @@ h3{font-size:14px}
 .form-row .wide{flex:1;min-width:0}
 .form-row .narrow{width:74px}
 .host-group-field{position:relative}
-.host-group-input{display:flex;align-items:center;gap:4px}
-.host-group-input input{flex:1}
-#host-group-choose{width:29px;height:29px;flex-shrink:0;padding:0}
-#host-group-choose img{width:12px;height:12px;transform:rotate(90deg)}
+.form-picker-input{display:flex;align-items:center;gap:4px}
+.form-picker-input input{flex:1}
+.form-picker-input button{width:29px;height:29px;flex-shrink:0;padding:0}
+.form-picker-input button img{width:12px;height:12px;transform:rotate(90deg)}
 .host-group-picker{position:absolute;z-index:2;top:100%;left:0;right:0;margin-top:4px;padding:4px;border:1px solid #a8abb3;border-radius:7px;background:#fafafb}
 :where([data-theme="dark"]) .host-group-picker{border-color:#62636d;background:#262629}
 .form-checks{display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px}
@@ -158,7 +155,7 @@ h3{font-size:14px}
 /* Remote desktop surface. The framebuffer is drawn as a CSS-sized image. */
 .rdp-page{position:absolute;height:calc(100vh - 40px);top:40px;left:0;bottom:0;right:0;background:#101012;overflow:hidden}
 .rdp-stage{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;background:#101012}
-#ssh-credentials .form-row{margin-bottom:12px}
+#ssh-credentials .form-row,#jump-fields .form-row{margin-bottom:12px}
 .ssh-credential-input{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .ssh-credential-input input{flex:1;min-width:100px}
 .ssh-credential-input button{min-height:29px}
@@ -201,8 +198,8 @@ h3{font-size:14px}
 /* Onix can cull the shell background behind a full-size direct child with a translucent fill. */
 .modal-backdrop{position:absolute;inset:0;background:rgba(22,22,28,.58)}
 .modal-card{position:relative;width:100%;max-width:420px;background:#ffffff;border:1px solid #a8abb3;border-radius:11px;padding:20px}
-.modal[data-kind="ssh-trust"] .modal-card{max-width:540px}
-.modal[data-kind="ssh-trust"] p{overflow-wrap:anywhere}
+.modal[data-kind="ssh-trust"] .modal-card,.modal[data-kind="jump-trust"] .modal-card{max-width:540px}
+.modal[data-kind="ssh-trust"] p,.modal[data-kind="jump-trust"] p{overflow-wrap:anywhere}
 .modal[data-kind="ssh-auth"] .modal-card{max-height:100%;overflow-y:auto}
 .modal[data-kind="ssh-auth"] p,.ssh-auth-answer label{overflow-wrap:anywhere}
 .ssh-auth-answer{margin-top:12px}
@@ -236,7 +233,7 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .heading{border-bottom-color:#151518;background:linear-gradient(to bottom,#323236,#28282b)}
 :where([data-theme="dark"]) .search{border-color:#62636d;background:#202023}
 :where([data-theme="dark"]) .search input{color:#f1f1f3}
-:where([data-theme="dark"]) .list-scroll,:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content,:where([data-theme="dark"]) .screens-panel{scrollbar-color:#60616c #232326}
+:where([data-theme="dark"]) .list-scroll,:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content{scrollbar-color:#60616c #232326}
 :where([data-theme="dark"]) .status-dot{background:#91939e}
 :where([data-theme="dark"]) .status-dot.live{background:#8faaff}
 :where([data-theme="dark"]) .empty-art{background:#2b3554;border-color:#8199e5}
@@ -304,6 +301,11 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .connection-tab[data-active="true"]{background:#2b3554}
 .shell[data-theme="light"] .icon-dark,.shell[data-theme="dark"] .icon-light{display:none}
 :where([data-theme="dark"]) .tab-list{scrollbar-color:#60616c #1d1d20}
+.android-tabs{flex-shrink:0;gap:0}
+.android-tabs .android-tab{width:120px;max-width:120px}
+.android-tabs .tab-name{width:auto;flex:1;min-width:0;gap:5px;justify-content:flex-start;padding:0 3px;font-size:12px}
+.android-tabs .tab-name img{flex-shrink:0}
+.android-tab .tab-name:hover,.android-tab .tab-close:hover,.android-tab button:active{background:transparent}
 .host-picker{position:absolute;inset:0;pointer-events:none;z-index:12}
 .picker-dismiss,.picker-dismiss:hover,.picker-dismiss:active{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
 .host-picker .picker-dismiss{top:40px;height:auto;pointer-events:auto}
@@ -311,8 +313,6 @@ h3{font-size:14px}
 .picker-menu{pointer-events:auto;width:184px;min-width:0;max-width:calc(50vw - 2px);max-height:calc(100vh - 44px);overflow-y:auto;scrollbar-width:thin;padding:4px;background:#fafafb;border:1px solid #bfc1c9;border-radius:10px}
 #picker-submenu{position:absolute}
 .ssh-copy-menu{position:absolute;width:144px;max-width:100%;max-height:100%;z-index:11}
-.tab-close-dismiss{z-index:13}
-.tab-close-menu{position:absolute;width:144px;max-width:100%;z-index:14}
 .picker-menu button,.picker-empty{width:100%;height:28px;min-height:28px;padding:0 8px;justify-content:flex-start;border:0;background:transparent;color:inherit;text-align:left}
 .ssh-copy-menu button{display:flex}
 .picker-menu button:hover,.picker-menu button[aria-expanded="true"],.titlebar .chrome-icon[aria-current="page"]{background:#dfe6fb}
@@ -349,11 +349,9 @@ h3{font-size:14px}
 .detail-row span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
 :where([data-theme="dark"]) .detail-row{border-color:#3c3c42}
 :where([data-theme="dark"]) .detail-row span:first-child{color:#b3b4bd}
-.screens-dismiss{z-index:9}
 .tool-panels{position:absolute;top:40px;right:6px;width:250px;max-width:95vw;padding:4px 7px 7px;background:#f3f3f5;border:1px solid #a8abb3;border-radius:10px;z-index:10}
 .tool-panels .rdp-keys button{min-width:0;flex:1;padding:0 2px}
 #android-refresh{flex-shrink:0}
-#screens-refresh{width:28px;height:28px;flex-shrink:0;padding:0}
 :where([data-theme="dark"]) .tool-panels{background:#28282d;border-color:#49494f}
 .shell[data-session-window="true"] .rdp-page{top:0;height:100vh}
 .shell[data-session-window="true"] .rdp-toolbar{position:absolute;right:10px;top:8px;height:32px;border-radius:9px;background:#f5f5f7;z-index:9;box-shadow:0 1px 4px rgba(0,0,0,.28)}
@@ -384,7 +382,7 @@ h3{font-size:14px}
   <button id="rdp-drag" class="rdp-drag" tabindex="-1" aria-label="移动工具条" hidden><span></span><span></span><span></span></button>
   <button id="rdp-toolbar-toggle" class="rdp-toggle" aria-label="收起工具条" title="收起工具条" aria-expanded="true" aria-controls="rdp-tools"><img class="icon-light" id="rdp-toolbar-toggle-icon" src="icons/chevron.svg" alt=""><img class="icon-dark" id="rdp-toolbar-toggle-icon-dark" src="icons/chevron-dark.svg" alt=""><span id="rdp-dot" class="rdp-dot"></span></button>
   <div id="rdp-tools" class="rdp-tools">
-   <button id="screens-toggle" aria-label="切换屏幕" title="切换屏幕" aria-expanded="false" aria-controls="screens-panel" hidden><img class="icon-light" src="icons/desktop.svg" alt=""><img class="icon-dark" src="icons/desktop-dark.svg" alt=""></button>
+   <div id="android-tabs" class="tab-list android-tabs" role="tablist" aria-label="Android 投屏" hidden></div>
    <button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img class="icon-light" src="icons/toolbar-info.svg" alt=""><img class="icon-dark" src="icons/toolbar-info-dark.svg" alt=""></button>
    <button id="rdp-fullscreen" aria-label="全屏" title="全屏"><img class="icon-light" id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""><img class="icon-dark" id="rdp-fullscreen-icon-dark" src="icons/toolbar-fullscreen-dark.svg" alt=""></button>
    <button id="rdp-reconnect" aria-label="重连" title="重连"><img class="icon-light" src="icons/toolbar-reconnect.svg" alt=""><img class="icon-dark" src="icons/toolbar-reconnect-dark.svg" alt=""></button>
@@ -415,7 +413,7 @@ h3{font-size:14px}
  <div id="host-details" class="page-scroll" hidden>
   <h1 id="detail-name" class="detail-name"></h1>
   <p id="host-relay-source" class="form-help" hidden></p>
-  <div class="detail-actions"><button id="detail-connect" class="primary">连接</button><button id="detail-edit">编辑</button></div>
+  <div class="detail-actions"><button id="detail-connect" class="primary">连接</button><button id="detail-edit">编辑</button><button id="detail-delete" class="danger" type="button">删除</button></div>
   <h2 id="detail-heading" class="group-title">连接信息</h2>
   <div class="detail-row"><span id="protocol-label">协议</span><span id="detail-protocol"></span></div>
   <div class="detail-row"><span id="hosts-col-address">主机地址</span><span id="detail-address" class="mono"></span></div>
@@ -520,11 +518,19 @@ h3{font-size:14px}
   <div class="wide"><label for="field-name" id="l10n-25">名称</label><input id="field-name" placeholder="例如：办公室电脑" autocomplete="off"></div>
   <div class="wide host-group-field">
    <label for="field-group" id="l10n-40">分组（可选）</label>
-   <div class="host-group-input"><input id="field-group" placeholder="例如：办公环境" autocomplete="off"><button id="host-group-choose" type="button" title="选择已有分组" aria-label="选择已有分组" aria-expanded="false" aria-controls="host-group-picker"><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button></div>
+   <div class="form-picker-input"><input id="field-group" placeholder="例如：办公环境" autocomplete="off"><button id="host-group-choose" type="button" title="选择已有分组" aria-label="选择已有分组" aria-expanded="false" aria-controls="host-group-picker"><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button></div>
    <div id="host-group-picker" class="host-group-picker" role="group" aria-labelledby="host-group-choose" hidden><div id="host-group-choices" class="form-picker-options"></div></div>
   </div>
  </div>
  <div id="desktop-address-fields" class="form-row"><div class="wide"><label for="field-address" id="l10n-26">主机地址</label><input id="field-address" placeholder="IP 地址或域名" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div id="rdp-port" class="narrow"><label for="field-port" id="l10n-27">端口</label><input id="field-port" type="number" value="3389" inputmode="numeric"></div><div id="ssh-port" class="narrow" hidden><label for="field-ssh-port" id="ssh-port-label">端口</label><input id="field-ssh-port" type="number" value="22" inputmode="numeric"></div><div id="vnc-port" class="narrow" hidden><label for="field-vnc-port" id="vnc-port-label">端口</label><input id="field-vnc-port" type="number" value="5900" inputmode="numeric"></div></div>
+ <div id="ssh-jump">
+  <button id="jump-enable" class="toggle" role="checkbox" aria-checked="false" aria-controls="jump-fields"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="jump-label">使用 SSH 跳板机</span></button>
+  <div id="jump-fields" hidden>
+   <div class="form-row"><div class="wide"><label for="field-jump-address" id="jump-address-label">跳板机地址</label><div class="form-picker-input"><input id="field-jump-address" autocomplete="off" autocapitalize="none" spellcheck="false"><button id="jump-choose" type="button" title="选择已有 SSH 主机" aria-label="选择已有 SSH 主机" aria-haspopup="menu" aria-expanded="false" aria-controls="picker-menu"><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button></div></div><div class="narrow"><label for="field-jump-port" id="jump-port-label">端口</label><input id="field-jump-port" type="number" min="1" max="65535" value="22" inputmode="numeric"></div></div>
+   <div class="form-row"><div class="wide"><label for="field-jump-user" id="jump-user-label">用户名</label><input id="field-jump-user" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div id="jump-login" class="wide"><label for="field-jump-password" id="jump-password-label">登录密码</label><input id="field-jump-password" type="password" autocomplete="off"></div><div id="jump-unlock" class="wide" hidden><label for="field-jump-passphrase" id="jump-passphrase-label">私钥口令（可选）</label><input id="field-jump-passphrase" type="password" autocomplete="off"></div></div>
+   <label for="field-jump-key" id="jump-key-label">私钥文件路径（可选）</label><input id="field-jump-key" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false">
+  </div>
+ </div>
  <div id="ssh-credentials" hidden>
  <div class="form-row"><div class="wide"><label for="field-ssh-user" id="ssh-user-label">用户名</label><input id="field-ssh-user" autocomplete="off" autocapitalize="none" spellcheck="false"></div><div id="ssh-login" class="wide"><label for="field-ssh-password" id="ssh-password-label">登录密码</label><input id="field-ssh-password" type="password" autocomplete="off"></div><div id="ssh-unlock" class="wide" hidden><label for="field-ssh-passphrase" id="ssh-passphrase-label">私钥口令（可选）</label><input id="field-ssh-passphrase" type="password" autocomplete="off"></div></div>
  <label for="field-ssh-key" id="ssh-key-label">私钥文件路径（可选）</label>
@@ -628,27 +634,17 @@ h3{font-size:14px}
  </div>
 
 </section>
-<button id="screens-dismiss" class="picker-dismiss screens-dismiss" type="button" tabindex="-1" aria-hidden="true" hidden></button>
 <div id="tool-panels" class="tool-panels" hidden><div id="l10n-43" class="rdp-keys" aria-label="远程快捷键" hidden><button id="key-cad" aria-label="Ctrl+Alt+Del" title="Ctrl+Alt+Del" ><img src="icons/toolbar-cad.svg" alt=""></button><button id="key-alt-tab" aria-label="Alt+Tab" title="Alt+Tab" ><img src="icons/toolbar-alt-tab.svg" alt=""></button><button id="key-win" aria-label="Win" title="Win" ><img src="icons/toolbar-win.svg" alt=""></button><button id="key-esc" aria-label="Esc" title="Esc" ><img src="icons/toolbar-esc.svg" alt=""></button><button id="key-tab" aria-label="Tab" title="Tab" ><img src="icons/toolbar-tab.svg" alt=""></button><button id="key-enter" aria-label="Enter" title="Enter" ><img src="icons/toolbar-enter.svg" alt=""></button><button id="key-backspace" aria-label="退格" title="退格" ><img src="icons/toolbar-backspace.svg" alt=""></button></div>
   <div id="android-keys" class="rdp-keys" role="group" aria-label="安卓按键" hidden>
    <button id="android-back" aria-label="返回" title="返回"><img class="icon-light" src="icons/back.svg" alt=""><img class="icon-dark" src="icons/back-dark.svg" alt=""></button>
    <button id="android-key:home" aria-label="主屏幕" title="主屏幕"><img src="icons/toolbar-home.svg" alt=""></button><button id="android-key:recents" aria-label="最近任务" title="最近任务"><img src="icons/toolbar-recents.svg" alt=""></button>
    <button id="android-key:volume-down" aria-label="音量减" title="音量减"><img src="icons/toolbar-volume-down.svg" alt=""></button><button id="android-key:volume-up" aria-label="音量加" title="音量加"><img src="icons/toolbar-volume-up.svg" alt=""></button><button id="android-key:power" aria-label="电源" title="电源"><img src="icons/toolbar-power.svg" alt=""></button>
   </div>
-  <div id="screens-panel" class="screens-panel" hidden>
-   <div class="screens-header"><h3 id="screens-title">切换屏幕</h3><button id="screens-refresh" aria-label="刷新" title="刷新"><img class="icon-light" src="icons/toolbar-reconnect.svg" alt=""><img class="icon-dark" src="icons/toolbar-reconnect-dark.svg" alt=""></button></div>
-   <p id="screens-status" class="form-help" role="status" hidden></p><div id="screens-list" class="settings-group"></div>
-  </div>
   <div id="rdp-info" class="rdp-info" hidden><h2 id="rdp-title">远程桌面</h2><p id="rdp-address" class="mono"></p><div class="rdp-status"><span id="rdp-status">正在连接…</span><span id="rdp-size" class="mono">1600 × 900</span></div></div>
  </div>
 <div id="rdp-tooltip" class="rdp-tooltip" role="tooltip" hidden></div>
 <div id="sidebar-add-menu" class="picker-menu sidebar-add-menu" hidden><button id="add-host">添加主机</button><button id="add-group">添加分组</button></div>
 <div id="ssh-copy-menu" class="picker-menu ssh-copy-menu" hidden><button id="ssh-copy" type="button" tabindex="-1">复制</button><button id="ssh-paste" type="button" tabindex="-1">粘贴</button></div>
-<button id="tab-close-dismiss" class="picker-dismiss tab-close-dismiss" type="button" tabindex="-1" aria-hidden="true" hidden></button>
-<div id="tab-close-menu" class="picker-menu tab-close-menu" role="group" aria-label="关闭标签页" hidden>
- <button id="tab-exit-app" type="button">退出应用</button>
- <button id="tab-disconnect" type="button">关闭连接</button>
-</div>
 <div id="host-drag-preview" class="nav-item selected host-drag-preview" aria-hidden="true" hidden><img class="icon-light" id="host-drag-device" src="icons/desktop.svg" alt=""><img class="icon-dark" id="host-drag-device-dark" src="icons/desktop-dark.svg" alt=""><span id="host-drag-name" class="nav-label"></span></div>
 <div id="host-picker" class="host-picker" hidden>
  <button id="picker-dismiss" class="picker-dismiss" tabindex="-1" aria-hidden="true"></button>
@@ -674,6 +670,7 @@ h3{font-size:14px}
 </div>
 <div id="group-edit-template" class="group-edit"><img src="icons/folder.svg" alt=""><input id="group-name-template" autocomplete="off"><button id="group-save-template" class="group-action primary">✓</button><button id="group-cancel-template" class="group-action">×</button></div>
 <div id="host-template" class="host-row"><button id="host-connect" class="nav-item"><img class="icon-light" id="host-device" src="icons/desktop.svg" alt=""><img class="icon-dark" id="host-device-dark" src="icons/desktop-dark.svg" alt=""><span id="host-name" class="nav-label"></span></button></div>
+<div id="android-tab-template" class="connection-tab android-tab"><button id="app-select" class="tab-name" role="tab"><img id="app-icon" src="icons/desktop.svg" alt=""><span id="app-name" class="tab-label"></span></button><button id="app-close" class="tab-close"><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button></div>
 <div id="tab-template" class="connection-tab"><button id="tab-name" class="tab-name" role="tab"><span id="tab-initial" class="tab-initial" aria-hidden="true"></span><span id="tab-label" class="tab-label"></span></button><button id="tab-close" class="tab-close"><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button></div>
 <button id="android-device-template" class="language-option"><span id="device-name"></span><span id="device-serial" class="mono"></span></button>
 </div>

@@ -22,6 +22,7 @@ import (
 	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/relay"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 )
@@ -72,7 +73,14 @@ case "$5" in *.APK) echo 'INSTALL_FAILED_TEST' >&2; exit 1 ;; esac
 	}
 }
 
-func TestAndroidDevicePickerAndSession(t *testing.T) {
+type androidDeviceFixture struct {
+	keys                 <-chan []byte
+	streams              <-chan net.Conn
+	exited, videoArgsLog string
+}
+
+func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
+	t.Helper()
 	dir := t.TempDir()
 	writeTool := func(name, script string) string {
 		path := filepath.Join(dir, name)
@@ -85,9 +93,9 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	t.Cleanup(func() { listener.Close() })
 	keys := make(chan []byte, 12)
-	streams := make(chan net.Conn, 8)
+	streams := make(chan net.Conn, 20)
 	opened := filepath.Join(dir, "opened")
 	t.Setenv("MIRROR_TEST_PORT", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	go func() {
@@ -162,9 +170,11 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
     echo "RootTask id=1 displayId=0 userId=0"
     echo " configuration={mActivityType=home info}"
     echo " taskId=2: launcher visible=true topActivity=ComponentInfo{launcher/Home}"
-    echo "RootTask id=77 displayId=7 userId=0"
-    echo " configuration={mActivityType=standard info}"
-    echo " taskId=77: other.app visible=true topActivity=ComponentInfo{other.app/Main}"
+    if [ ! -e "$MIRROR_TEST_EXIT.other" ]; then
+        echo "RootTask id=77 displayId=7 userId=0"
+        echo " configuration={mActivityType=standard info}"
+        echo " taskId=77: other.app visible=true topActivity=ComponentInfo{other.app/Main}"
+    fi
     if [ -e "$MIRROR_TEST_OPEN" ] && [ ! -e "$MIRROR_TEST_EXIT" ]; then
         display=14
         if [ -e "$MIRROR_TEST_OPEN.moved" ]; then display=15; fi
@@ -187,6 +197,10 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
     else
         echo '  FocusedDisplayId: 0'
     fi ;;
+*'app_process / onrdp.AppInfo '*)
+    cat > /dev/null
+    echo '{"package":"example.app","label":"Example"}'
+    echo '{"package":"other.app","label":"Other"}' ;;
 "connect 10.0.0.1:5555"|*' push '*|*' forward --remove '*|*' shell rm '*) exit 0 ;;
 *' forward tcp:0 '*)
     if [ -e "$MIRROR_TEST_OPEN" ] && [ ! -e "$MIRROR_TEST_OPEN.retry" ]; then
@@ -202,6 +216,11 @@ esac
 `)
 	buildTestMirrorLibrary(t, dir)
 	t.Setenv("ADB", "")
+	return androidDeviceFixture{keys: keys, streams: streams, exited: exited, videoArgsLog: videoArgsLog}
+}
+
+func TestAndroidDevicePickerAndSession(t *testing.T) {
+	device := startAndroidDeviceFixture(t)
 	wake := make(chan struct{}, 8)
 	host := &module.Host{RequestRender: func() {
 		select {
@@ -219,9 +238,9 @@ esac
 		t.Fatal("Android video settings are visible for RDP")
 	}
 	m.click(c, "protocol-android")
-	deadline := time.After(8 * time.Second)
 	wait := func(check func() bool, tick func()) {
 		t.Helper()
+		deadline := time.After(8 * time.Second)
 		for !check() {
 			select {
 			case <-wake:
@@ -338,17 +357,17 @@ esac
 		text   string
 	}{{9, 14, "你好 OnRDP🙂"}, {1, 5, "abc"}} {
 		select {
-		case packet := <-keys:
+		case packet := <-device.keys:
 			if packet[0] != want.kind || string(packet[want.header:]) != want.text || (want.kind == 9 && packet[9] != 1) {
 				t.Fatalf("unexpected input packet %x, want type %d and %q", packet, want.kind, want.text)
 			}
-		case <-deadline:
+		case <-time.After(time.Second):
 			t.Fatalf("missing input packet for %q", want.text)
 		}
 	}
 	m.fullscreen = false
 	// A rotation changes frame dimensions on the same connection.
-	video := <-streams
+	video := <-device.streams
 	for _, size := range [][2]int{{4, 2}, {2, 4}} {
 		if _, err := video.Write([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, byte(size[0])}); err != nil {
 			t.Fatal(err)
@@ -359,31 +378,18 @@ esac
 	m.mirror.run.MouseButton(0, true, 1, 1)
 	m.mirror.run.MouseButton(0, false, 1, 1)
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 15 }, m.syncMirror)
-	m.click(c, "display:0")
+	m.click(c, "tab:"+h.ID)
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 0 }, m.syncMirror)
 	m.click(c, "display:7")
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 7 }, m.syncMirror)
-	m.click(c, "screens-toggle")
-	if !m.mirror.picker {
-		t.Fatal("display picker did not open inside toolbar")
-	}
 	old := m.mirror.run
-	m.click(c, "display:follow")
-	if m.mirror.picker {
-		t.Fatal("display picker remained open after selection")
-	}
+	m.click(c, "display:15")
 	wait(func() bool { return m.mirror.run != old && m.status.State == rdpclient.StateConnected }, m.syncMirror)
-	if done, _ := old.native.State(); !done {
-		t.Fatal("previous display still running")
-	}
-	if got := m.mirror.run.display; got != 15 {
-		t.Fatalf("selected display %d, want 15", got)
-	}
-	if m.mirror.pinned {
-		t.Fatal("returning to follow mode left the manual pin active")
+	if done, _ := old.native.State(); !done || m.mirror.run.display != 15 {
+		t.Fatal("app tab did not replace the previous display stream")
 	}
 	m.click(c, "rdp-keys-toggle")
-	if !m.toolbar.keys || m.mirror.picker {
+	if !m.toolbar.keys {
 		t.Fatal("Android button panel did not open")
 	}
 	for _, button := range []struct {
@@ -394,11 +400,11 @@ esac
 		m.click(c, button.id)
 		for _, action := range []byte{0, 1} {
 			select {
-			case packet := <-keys:
+			case packet := <-device.keys:
 				if packet[0] != 0 || packet[1] != action || binary.BigEndian.Uint32(packet[2:6]) != button.code {
 					t.Fatalf("%s action %d: packet %x", button.id, action, packet)
 				}
-			case <-deadline:
+			case <-time.After(time.Second):
 				t.Fatalf("%s did not send action %d", button.id, action)
 			}
 		}
@@ -430,94 +436,64 @@ esac
 		windowFrame()
 		windowFrame()
 	}
-	clickButton("screens-toggle")
-	screensButton, _ := m.node("screens-toggle").Bounds()
-	screensPopup, _ := m.node("tool-panels").Bounds()
-	shell, _ := m.node("shell").Bounds()
-	if wantX := min(screensButton.X+screensButton.Width/2, shell.X+shell.Width-screensPopup.Width); screensPopup.X != wantX ||
-		screensPopup.Y != screensButton.Y+screensButton.Height/2 {
-		t.Fatalf("display picker = %+v, want it anchored to the center click on %+v", screensPopup, screensButton)
-	}
-	clickButton("screens-refresh")
-	if !visible(m.node("screens-panel")) {
-		t.Fatal("clicking inside should keep the display picker open")
-	}
-	clickButton("rdp-frame")
-	if expanded, _ := attribute(c, "screens-toggle", "aria-expanded"); expanded != "false" || visible(m.node("screens-panel")) {
-		t.Fatal("clicking the mirrored frame should dismiss the display picker")
-	}
 	closeID := "close:" + h.ID
-	menuVisible := func() bool { return visible(m.node("tab-close-menu")) }
-	clickButton(closeID)
-	if !menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
-		t.Fatal("closing an app display should open the menu before taking any action")
+	appClose := "close-app:15:81:example.app"
+	clickButton("display:7")
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.display == 7 }, m.syncMirror)
+	clickButton("display:15")
+	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.display == 15 }, m.syncMirror)
+	if label, _ := attribute(c, "display:15", "aria-label"); label != "Example" {
+		t.Fatalf("app tab label = %q", label)
 	}
-	button, _ := m.node(closeID).Bounds()
-	menu, _ := m.node("tab-close-menu").Bounds()
-	if menu.X != button.X+button.Width/2 || menu.Y != button.Y+button.Height/2 {
-		t.Fatalf("tab close menu = %+v, want the center click on %+v", menu, button)
+	before := m.mirror.run
+	m.click(c, "close-app:7:78:other.app")
+	if len(m.mirror.exits) != 0 {
+		t.Fatal("stale close button targeted a replacement task")
 	}
-	state.PressKey(input.KeyEscape)
-	windowFrame()
-	state.ReleaseKey(input.KeyEscape)
-	windowFrame()
-	if menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
-		t.Fatal("Escape should dismiss the menu and keep the app and tab open")
+	clickButton("close-app:7:77:other.app")
+	wait(func() bool {
+		_, visible := m.root.FindByID("display:7")
+		return !visible && len(m.mirror.exits) == 0
+	}, m.syncMirror)
+	if m.mirror.run != before || m.mirror.display != 15 || m.confirm != "" {
+		t.Fatal("closing a background app interrupted the active tab")
 	}
-	clickButton(closeID)
-	clickButton("tab-close-dismiss")
-	if menuVisible() || m.mirror.exitResult != nil || m.tabFor(h.ID) == nil {
-		t.Fatal("clicking outside should dismiss the menu and keep the app and tab open")
-	}
-	if err := os.WriteFile(exited+".reject", nil, 0600); err != nil {
+	if err := os.Remove(device.exited + ".other"); err != nil { // Reopen it on the device.
 		t.Fatal(err)
 	}
-	clickButton(closeID)
-	clickButton("tab-exit-app")
-	wait(func() bool { return m.mirror.exitResult == nil }, m.syncMirror)
-	if err := c.Content().SyncHTML(); err != nil {
+	wait(func() bool {
+		_, reopened := m.root.FindByID("display:7")
+		return reopened
+	}, m.syncMirror)
+	if err := os.WriteFile(device.exited+".reject", nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if m.mirror.display != 15 || !visible(m.node("toast")) {
-		t.Fatal("failed task removal did not keep the app open and report the error")
+	clickButton(appClose)
+	wait(func() bool { return len(m.mirror.exits) == 0 }, m.syncMirror)
+	if _, ok := m.root.FindByID(appClose); !ok || m.mirror.display != 15 || m.mirror.exitError == nil {
+		t.Fatal("failed task removal lost the open application")
 	}
-	if err := os.Remove(exited + ".reject"); err != nil {
+	if err := os.Remove(device.exited + ".reject"); err != nil {
 		t.Fatal(err)
 	}
-	m.click(c, closeID)
-	m.click(c, "tab-exit-app")
-	pending := m.mirror.exitResult
-	if pending == nil || !m.closeAndroidAppScreen() || m.mirror.exitResult != pending {
-		t.Fatal("repeated close did not wait for the pending task removal")
+	m.click(c, appClose)
+	pending := m.mirror.exits[15]
+	m.click(c, appClose)
+	if pending == nil || m.mirror.exits[15] != pending || m.confirm != "" {
+		t.Fatal("repeated app close should remove its task only once, without confirmation")
 	}
-	// The device may end the app stream as soon as its task disappears.
 	m.mirror.run.native.Close()
 	m.mirror.run.native.Wait()
 	wait(func() bool {
-		return m.mirror.run != nil && m.mirror.run.display == 0 && m.status.State == rdpclient.StateConnected && !m.mirror.returningHome
+		return m.mirror.run != nil && m.mirror.run.display == 0 && m.status.State == rdpclient.StateConnected
 	}, m.syncMirror)
-	if _, err := os.Stat(exited); err != nil {
-		t.Fatal("closing the app screen did not remove its task")
+	if _, err := os.Stat(device.exited); err != nil {
+		t.Fatal("closing the app tab did not remove its task")
 	}
-	for _, action := range []byte{0, 1} {
-		select {
-		case packet := <-keys:
-			if packet[0] != 0 || packet[1] != action || binary.BigEndian.Uint32(packet[2:6]) != 3 {
-				t.Fatalf("unexpected Home packet on the built-in screen: %x", packet)
-			}
-		case <-deadline:
-			t.Fatal("missing Home key on the built-in screen")
-		}
+	if _, exists := m.root.FindByID("display:15"); exists {
+		t.Fatal("empty virtual display still has a tab")
 	}
-	if m.mirror.pinned || m.closeAndroidAppScreen() {
-		t.Fatal("the session should stay open until the built-in screen is closed")
-	}
-	clickButton(closeID)
-	if m.confirm != closeID || menuVisible() {
-		t.Fatal("closing the built-in screen should use the disconnect confirmation")
-	}
-	clickButton("confirm-cancel")
-	args, err := os.ReadFile(videoArgsLog)
+	args, err := os.ReadFile(device.videoArgsLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,34 +512,132 @@ esac
 	m.click(c, "rdp-reconnect")
 	wait(func() bool { return m.mirror.run != old && m.status.State == rdpclient.StateConnected }, m.syncMirror)
 	for until := time.Now().Add(time.Second); ; {
-		args, err := os.ReadFile(videoArgsLog)
+		args, err := os.ReadFile(device.videoArgsLog)
 		if err != nil {
 			t.Fatal(err)
 		}
 		current := strings.Split(strings.TrimSpace(string(args)), "\n")
 		if len(current) > len(launches) {
 			last := current[len(current)-1]
-			if strings.Contains(last, " video_bit_rate=") || strings.Contains(last, " max_fps=") {
-				t.Fatalf("default video settings should use scrcpy defaults: %s", last)
+			if !strings.Contains(last, " video_bit_rate=") && !strings.Contains(last, " max_fps=") {
+				break
 			}
-			break
 		}
 		if time.Now().After(until) {
-			t.Fatal("scrcpy did not start after reconnect")
+			t.Fatalf("scrcpy did not restart with default video settings: %s", args)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	m.click(c, "display:7")
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 7 }, m.syncMirror)
 	clickButton(closeID)
-	clickButton("tab-disconnect")
 	if m.page != "hosts" || len(m.tabs) != 0 {
 		t.Fatal("disconnect did not close the Android tab")
 	}
-	if _, err := os.Stat(exited + ".other"); !os.IsNotExist(err) {
+	if _, err := os.Stat(device.exited + ".other"); !os.IsNotExist(err) {
 		t.Fatalf("disconnect should leave the Android app open, stat error = %v", err)
 	}
 
+}
+
+func TestRelayedAndroidAppTabs(t *testing.T) {
+	device := startAndroidDeviceFixture(t)
+	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	state, frame := launcherFrames(t, runtime, world)
+	host := store.Host{ID: "phone", Name: "My Phone", Protocol: store.Android, Address: "10.0.0.1:5555", Wireless: true}
+	if err := m.vault.SaveHost(host); err != nil {
+		t.Fatal(err)
+	}
+	port, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := port.LocalAddr().String()
+	port.Close()
+	identity, err := relay.IdentityFromSecret(relay.NewSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := relay.Listen(address, identity, relayService(m.vault, t.TempDir(), true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	m.click(c, "nav-relay")
+	m.input("relay-address", address)
+	m.input("relay-key", identity.Key())
+	m.click(c, "relay-connect")
+	wait := func(label string, ready func() bool) {
+		t.Helper()
+		for until := time.Now().Add(6 * time.Second); !ready(); {
+			if time.Now().After(until) {
+				t.Fatalf("timed out waiting for %s (status %+v, tabs %+v)", label, m.status, m.relayTabs)
+			}
+			time.Sleep(time.Millisecond)
+			frame()
+		}
+	}
+	wait("shared hosts", func() bool { return m.relayBrowser.visible })
+	m.click(c, "connect:relay/phone")
+	defer m.closeTab("relay/phone")
+	wait("app tab", func() bool {
+		label, _ := attribute(c, "display:7", "aria-label")
+		return label == "Other" && m.status.State == rdpclient.StateConnected
+	})
+	if _, hidden := attribute(c, "android-tabs", "hidden"); hidden || m.mirror != nil {
+		t.Fatal("remote apps must be visible on the client without a local mirror")
+	}
+	waitDisplay := func(id int, after uint64) {
+		t.Helper()
+		wait("display "+strconv.Itoa(id), func() bool {
+			return m.relayTabs != nil && m.relayTabs.display == id && m.status.State == rdpclient.StateConnected && m.status.Generation > after
+		})
+		data, err := os.ReadFile(device.videoArgsLog)
+		if err != nil || !strings.Contains(string(data), "display_id="+strconv.Itoa(id)+" ") {
+			t.Fatalf("relay did not start scrcpy on display %d: %s (%v)", id, data, err)
+		}
+	}
+	generation := m.status.Generation
+	frame()
+	button, _ := m.root.FindByID("display:7")
+	bounds, visible := button.Bounds()
+	if !visible || bounds.Width <= 0 {
+		t.Fatal("relayed app tab has no layout bounds")
+	}
+	x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+	state.PressMouse(input.MouseLeft, x, y)
+	frame()
+	state.ReleaseMouse(input.MouseLeft, x, y)
+	frame()
+	waitDisplay(7, generation)
+	if selected, _ := attribute(c, "display:7", "aria-selected"); selected != "true" {
+		t.Fatal("remote selection did not highlight the app tab")
+	}
+	m.click(c, "rdp-keys-toggle")
+	m.click(c, "android-key:recents")
+	for _, action := range []byte{0, 1} {
+		select {
+		case packet := <-device.keys:
+			if packet[0] != 0 || packet[1] != action || binary.BigEndian.Uint32(packet[2:6]) != androidButtonCodes["recents"] {
+				t.Fatalf("unexpected recents packet %x", packet)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("recents did not reach the device")
+		}
+	}
+	generation = m.status.Generation
+	m.click(c, "tab:relay/phone")
+	waitDisplay(0, generation)
+	generation = m.status.Generation
+	m.client.MouseButton(0, true, 1, 1)
+	m.client.MouseButton(0, false, 1, 1)
+	waitDisplay(15, generation)
+	generation = m.status.Generation
+	m.click(c, "close-app:15:81:example.app")
+	waitDisplay(0, generation)
+	if _, ok := m.root.FindByID("display:15"); ok {
+		t.Fatal("closed app still appears in the toolbar")
+	}
 }
 
 func buildTestMirrorLibrary(t *testing.T, dir string) {
@@ -615,6 +689,10 @@ func TestAndroidDisplayNavigation(t *testing.T) {
 		t.Fatal("did not follow the app opening on a new display")
 	}
 	mirror.display, mirror.history = 21, []int{0, 15}
+	mirror.pinned = true
+	if id := mirror.updateDisplays([]scrcpy.Display{home, first, {ID: 21}}); id != 21 || mirror.displays[2].App != next.App {
+		t.Fatal("a failed task scan lost the active app tab")
+	}
 	if id := mirror.updateDisplays([]scrcpy.Display{home, first, empty}); id != 15 {
 		t.Fatal("did not return to the previous app after exit")
 	}
@@ -648,7 +726,7 @@ func TestAndroidFollowsNewAppWithLauncherFocus(t *testing.T) {
 }
 
 func TestAndroidFollowsFocusAcrossExistingDisplays(t *testing.T) {
-	home, app := scrcpy.Display{ID: 0}, scrcpy.Display{ID: 15, Focused: true}
+	home, app := scrcpy.Display{ID: 0}, scrcpy.Display{ID: 15, App: "example.app", Focused: true}
 	mirror := androidMirror{}
 	scan := func(want int) {
 		t.Helper()
@@ -658,7 +736,7 @@ func TestAndroidFollowsFocusAcrossExistingDisplays(t *testing.T) {
 		}
 		mirror.display = got
 	}
-	scan(15) // Already active at connection.
+	scan(0) // The host tab opens the built-in screen.
 	home.Focused, app.Focused = true, false
 	scan(0)
 	mirror.pinned = true
