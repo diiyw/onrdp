@@ -38,11 +38,17 @@ type Session struct {
 	width, height int
 	clipText      string
 	clipPending   bool
+	focusRequests chan struct{}
+	focus         image.Rectangle
+	focusEpoch    uint64
 }
 
 func (t Tools) Start(target Target, clipboard bool, wake func()) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{cancel: cancel, finished: make(chan struct{}), wake: wake, clipboard: clipboard, outgoing: make(chan []byte, 64)}
+	s := &Session{
+		cancel: cancel, finished: make(chan struct{}), wake: wake, clipboard: clipboard,
+		outgoing: make(chan []byte, 64), focusRequests: make(chan struct{}, 1),
+	}
 	go func() {
 		err := t.stream(ctx, target, s)
 		s.mu.Lock()

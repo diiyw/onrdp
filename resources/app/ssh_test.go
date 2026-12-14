@@ -247,7 +247,13 @@ func TestSSHStageAndFrameColors(t *testing.T) {
 	tab.ssh.events <- sshEvent{data: []byte("\x1b]11;#323a49\x07")}
 	m.updateSSH()
 	checkBackground("background-color:#323a49", customBg)
+	if &tab.frame.buffer[0] != &tab.ssh.screen.Pix[0] {
+		t.Fatal("terminal and texture should share pixels")
+	}
 	m.activateTab(&connectionTab{frame: &frameTexture{}})
+	if tab.frame.buffer != nil || tab.ssh.screen != nil || tab.frame.texture != nil {
+		t.Fatal("hidden terminal retained its raster")
+	}
 	if got, ok := attribute(c, "rdp-stage", "style"); ok {
 		t.Fatalf("non-SSH stage inherited SSH background %q", got)
 	}

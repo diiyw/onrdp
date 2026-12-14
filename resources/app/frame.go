@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/onix-engine/onix/graphics"
+	"github.com/onix-engine/onix/input"
 	htmlui "github.com/onix-engine/onix/ui/html"
 	"onrdp/internal/rdpclient"
 )
@@ -27,6 +28,50 @@ func fitSessionFrame(bounds htmlui.Rect, width, height int) (scale, offsetX, off
 	return scale, (bounds.Width - drawnWidth) * .5, (bounds.Height - drawnHeight) * .5, true
 }
 
+// Position the native IME in window coordinates, including letterboxing.
+// Only the caret moves, so the OS keeps the current composition intact.
+func (m *Mod) sessionCaretRect() (input.TextInputRect, bool) {
+	if m.page != "rdp" || m.status.State != rdpclient.StateConnected || m.confirm != "" || m.picker != nil {
+		return input.TextInputRect{}, false
+	}
+	bounds, ok := m.node("rdp-frame").Bounds()
+	if !ok {
+		return input.TextInputRect{}, false
+	}
+	scale, offsetX, offsetY, ok := fitSessionFrame(bounds, m.frame.width, m.frame.height)
+	if !ok {
+		return input.TextInputRect{}, false
+	}
+	var x, y, height float32
+	switch {
+	case m.ssh != nil:
+		cursor := m.ssh.CursorPosition()
+		x = float32(sshPadding+cursor.X*sshCellWidth) * scale
+		y = float32(sshPadding+cursor.Y*sshCellHeight) * scale
+		height = sshCellHeight * scale
+	case m.isAndroid():
+		rect := m.androidInputFocus()
+		if rect.Empty() {
+			return input.TextInputRect{}, false
+		}
+		x, y = float32(rect.Min.X)*scale, float32(rect.Min.Y)*scale
+		height = float32(rect.Dy()) * scale
+		if rect.Dx() > 1 {
+			// Only the field bounds are known. Use the start of its first
+			// line rather than covering an entire multiline editor.
+			x += min(6, float32(rect.Dx())*scale/2)
+			height = min(height, 24)
+		} else if rect.Dy() == 1 {
+			// A tap is a point in the middle of the line.
+			height = min(18, float32(m.frame.height)*scale)
+			y = min(max(0, y-height/2), float32(m.frame.height)*scale-height)
+		}
+	default:
+		return input.TextInputRect{}, false
+	}
+	return input.TextInputRect{X: bounds.X + offsetX + x, Y: bounds.Y + offsetY + y, Width: 1, Height: max(1, height)}, true
+}
+
 // frameTexture owns the texture the page's image element displays, and doubles
 // as the surface's image provider. Any other source falls through to the
 // project provider, which keeps the bundled icons working.
@@ -35,6 +80,7 @@ type frameTexture struct {
 	previous   htmlui.ImageProvider
 	texture    *graphics.Texture
 	buffer     []byte
+	display    rdpclient.DisplayBuffer
 	updates    [rdpclient.MaxFrameRegions]graphics.TextureRegionUpdate
 	width      int
 	height     int
@@ -96,7 +142,8 @@ func (f *frameTexture) Apply(regions []rdpclient.Region, width, height int, gene
 	if width <= 0 || height <= 0 {
 		return false
 	}
-	if f.texture == nil || f.width != width || f.height != height || f.generation != generation {
+	newPixels := len(f.display.Pixels) > 0 && (len(f.buffer) == 0 || &f.display.Pixels[0] != &f.buffer[0])
+	if f.texture == nil || newPixels || f.width != width || f.height != height || f.generation != generation {
 		return f.rebuild(width, height, generation, regions)
 	}
 	if len(regions) == 0 {
@@ -136,7 +183,12 @@ func (f *frameTexture) rebuild(width, height int, generation uint64, regions []r
 	// Dispose the old texture before reusing its shared CPU pixels.
 	f.releaseTexture()
 	size := width * height * 4
-	if cap(f.buffer) != size {
+	if len(f.display.Pixels) == size {
+		// The window thread already filled the whole image. In particular,
+		// reconnecting at the same size must not clear those pixels.
+		f.buffer = f.display.Pixels
+		regions = nil
+	} else if cap(f.buffer) != size {
 		f.buffer = make([]byte, size)
 	} else {
 		f.buffer = f.buffer[:size]
@@ -181,7 +233,12 @@ func (f *frameTexture) restoreTexture() {
 // Dispose releases the GPU texture when the module shuts down.
 func (f *frameTexture) Dispose() {
 	f.releaseAppIcons()
+	f.dropFrame()
+}
+
+func (f *frameTexture) dropFrame() {
 	f.releaseTexture()
+	f.display = rdpclient.DisplayBuffer{}
 	f.buffer = nil
 	clear(f.updates[:])
 	f.width, f.height, f.generation = 0, 0, 0

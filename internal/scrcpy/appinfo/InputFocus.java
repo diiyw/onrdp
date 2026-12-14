@@ -1,0 +1,98 @@
+package onrdp;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.UiAutomation;
+import android.graphics.Point;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.Parcelable;
+import android.view.Display;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+// Invoked temporarily by the ADB shell. Return only geometry, never the
+// editor's contents, selection offsets, or an accessibility tree.
+public final class InputFocus {
+    private static final String LOCATION = AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY;
+
+    private static Rect caret(AccessibilityNodeInfo node, Rect field) {
+        int end = node.getTextSelectionEnd();
+        if (Build.VERSION.SDK_INT < 26 || end < 0 || node.isPassword() || node.isShowingHintText()
+                || !node.getAvailableExtraData().contains(LOCATION)) {
+            return field;
+        }
+        Bundle args = new Bundle();
+        args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, Math.max(0, end - 1));
+        args.putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, 1);
+        if (node.refreshWithExtraData(LOCATION, args)) {
+            Parcelable[] boxes = node.getExtras().getParcelableArray(LOCATION);
+            if (boxes != null && boxes.length > 0 && boxes[0] instanceof RectF) {
+                RectF box = (RectF) boxes[0];
+                int x = Math.round(end == 0 ? box.left : box.right);
+                Rect rect = new Rect(x, Math.round(box.top), x + 1, Math.round(box.bottom));
+                if (rect.intersect(field)) return rect;
+            }
+        }
+        return field;
+    }
+
+    private static Rect focus(UiAutomation ui, int displayId, Point size) {
+        AccessibilityNodeInfo node = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (node == null) return null;
+        try {
+            if (!node.refresh() || !node.isFocused() || !node.isEditable() || !node.isVisibleToUser()) return null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                AccessibilityWindowInfo window = node.getWindow();
+                if (window == null) return null;
+                int id = window.getDisplayId();
+                window.recycle();
+                if (id != displayId) return null;
+            }
+            Rect field = new Rect();
+            node.getBoundsInScreen(field);
+            if (!field.intersect(0, 0, size.x, size.y)) return null;
+            return caret(node, field);
+        } finally {
+            node.recycle();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        int id = Integer.parseInt(args[0]);
+        if (Build.VERSION.SDK_INT < 24 || (id != 0 && Build.VERSION.SDK_INT < 30)) return;
+        Looper.prepareMainLooper();
+        Class<?> manager = Class.forName("android.hardware.display.DisplayManagerGlobal");
+        Object global = manager.getMethod("getInstance").invoke(null);
+        Display display = (Display) manager.getMethod("getRealDisplay", int.class).invoke(global, id);
+        if (display == null) return;
+
+        HandlerThread thread = new HandlerThread("focus");
+        thread.start();
+        Object connection = Class.forName("android.app.UiAutomationConnection").newInstance();
+        UiAutomation ui = UiAutomation.class.getConstructor(Looper.class, Class.forName("android.app.IUiAutomationConnection"))
+                .newInstance(thread.getLooper(), connection);
+        UiAutomation.class.getMethod("connect", int.class).invoke(ui, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        try {
+            AccessibilityServiceInfo info = ui.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            ui.setServiceInfo(info);
+            // Allow Android to publish the focused window after registration.
+            Thread.sleep(100);
+            Point size = new Point();
+            while (System.in.read() != -1) {
+                display.getRealSize(size);
+                Rect rect = focus(ui, id, size);
+                if (rect == null) rect = new Rect();
+                System.out.println(size.x + " " + size.y + " " + rect.flattenToString());
+                System.out.flush();
+            }
+        } finally {
+            UiAutomation.class.getMethod("disconnect").invoke(ui);
+            System.exit(0);
+        }
+    }
+}

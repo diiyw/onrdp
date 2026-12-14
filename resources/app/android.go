@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"image"
 	"net"
 	"strconv"
 	"strings"
@@ -239,6 +240,7 @@ func (tab *connectionTab) startPendingMirror(clipboard bool, wake func()) {
 }
 
 func (m *Mod) startMirrorRun() {
+	m.androidTap = image.Rectangle{}
 	m.mirror.startRun(m.vault.Settings().Clipboard, m.target.wake)
 	m.pressed = [3]bool{}
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}

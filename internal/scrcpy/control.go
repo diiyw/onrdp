@@ -86,6 +86,14 @@ func (s *Session) Key(code, mods uint32, down bool) {
 	wire.PutUint32(packet[2:], code)
 	wire.PutUint32(packet[10:], mods)
 	s.send(packet, false)
+	if down {
+		switch code {
+		case 19, 20, 21, 22, 61, 66, 67, 112, 122, 123: // arrows, Tab, Enter, Backspace, Delete, Home, End
+			s.RequestInputFocus()
+		case 3, 4, 187: // home screen, Back, recent apps
+			s.clearInputFocus()
+		}
+	}
 }
 
 // TypeText sends a host text commit. Android's virtual key map cannot represent
@@ -108,6 +116,9 @@ func (s *Session) SetClipboard(text string) {
 }
 
 func (s *Session) sendText(text string, clipboard, paste bool) {
+	if text != "" && (!clipboard || paste) {
+		defer s.RequestInputFocus()
+	}
 	header, limit := 5, 300
 	if clipboard {
 		header, limit = 14, (1<<18)-14
@@ -152,6 +163,12 @@ func (s *Session) Touch(action byte, x, y, w, h int) {
 		wire.PutUint32(msg[24:], 1)
 	}
 	s.send(msg, action == 2 || action == 7)
+	switch action {
+	case 0:
+		s.clearInputFocus()
+	case 1:
+		s.RequestInputFocus()
+	}
 }
 
 func (s *Session) Scroll(x, y, w, h, steps int, horizontal bool) {

@@ -136,7 +136,8 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 		s.screen = image.NewRGBA(rect)
 	}
 	defaultFG, defaultBG := s.ForegroundColor(), s.BackgroundColor()
-	draw.Draw(s.screen, rect, image.NewUniform(defaultBG), image.Point{}, draw.Src)
+	background := image.NewUniform(defaultBG)
+	draw.Draw(s.screen, rect, background, image.Point{}, draw.Src)
 	cursor := s.CursorPosition()
 	history := s.historyRows()
 	s.offset = min(s.offset, history)
@@ -146,6 +147,8 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 	cursorInk := image.NewUniform(s.CursorColor())
 	selectionBG := image.NewUniform(color.RGBA{R: 0x37, G: 0x55, B: 0xa1, A: 0xff})
 	selectionFG := image.NewUniform(color.White)
+	// draw.Draw and draw.DrawMask consume each color synchronously.
+	var cellFG, cellBG image.Uniform
 	for y := range s.Height() {
 		row := history + y - s.offset
 		first, last := s.selection.columns(row, s.Width())
@@ -169,7 +172,7 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 			switch {
 			case atBlockCursor:
 				draw.Draw(s.screen, area, cursorInk, image.Point{}, draw.Src)
-				ink = image.NewUniform(defaultBG)
+				ink = background
 			case selected:
 				draw.Draw(s.screen, area, selectionBG, image.Point{}, draw.Src)
 				ink = selectionFG
@@ -180,9 +183,11 @@ func (s *sshTerminal) render() (*image.RGBA, error) {
 					fg, bg = bg, fg
 				}
 				if cell.Style.Bg != nil || cell.Style.Attrs&uv.AttrReverse != 0 {
-					draw.Draw(s.screen, area, image.NewUniform(bg), image.Point{}, draw.Src)
+					cellBG.C = bg
+					draw.Draw(s.screen, area, &cellBG, image.Point{}, draw.Src)
 				}
-				ink = image.NewUniform(fg)
+				cellFG.C = fg
+				ink = &cellFG
 			}
 			if cell.Style.Attrs&uv.AttrConceal == 0 {
 				for _, r := range cell.Content {

@@ -120,6 +120,7 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 	defer stop()
 	workers.Go(func() { s.receiveControl(control); cancel() })
 	workers.Go(func() { s.writeControl(ctx, control); cancel() })
+	workers.Go(func() { t.watchInputFocus(ctx, target, s) })
 	return s.readVideo(video, core, decoder)
 }
 

@@ -186,6 +186,47 @@ func TestFlushSteadyStateHasZeroAllocations(t *testing.T) {
 	}
 }
 
+func TestFlushIntoReusesDisplayAndPacksOnlySmallDamage(t *testing.T) {
+	c, s := newMemoryClient(32, 24)
+	for i := range s.pixels {
+		s.pixels[i] = byte(i)
+	}
+	var display DisplayBuffer
+	regions, _, _, _ := c.FlushInto(&display)
+	if len(regions) != 1 || !bytes.Equal(display.Pixels, s.pixels) || &regions[0].Pixels[0] != &display.Pixels[0] ||
+		c.scratch != nil || display.packed != nil {
+		t.Fatal("full update should write directly into the display")
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		c.onDirty(Rect{X: 1, Y: 2, Width: 3, Height: 2})
+		c.onDirty(Rect{X: 16, Y: 12, Width: 2, Height: 1})
+		regions, _, _, _ := c.FlushInto(&display)
+		if len(regions) != 2 || !bytes.Equal(regions[0].Pixels[:12], s.pixels[260:272]) ||
+			!bytes.Equal(regions[1].Pixels, s.pixels[1600:1608]) {
+			t.Fatal("disjoint damage was not packed correctly")
+		}
+	})
+	if allocs != 0 || cap(display.packed) != 32 {
+		t.Fatalf("small damage allocated %g objects and retained %d bytes", allocs, cap(display.packed))
+	}
+	c.onDirty(Rect{X: 1, Y: 2, Width: 30, Height: 18})
+	regions, _, _, _ = c.FlushInto(&display)
+	if len(regions) != 1 || regions[0].Y != 2 || regions[0].Width != 32 || regions[0].Height != 18 ||
+		&regions[0].Pixels[0] != &display.Pixels[2*32*4] || cap(display.packed) != 32 {
+		t.Fatal("large damage should upload a full-width band in place")
+	}
+	display = DisplayBuffer{}
+	regions, _, _, _ = c.FlushInto(&display)
+	if len(regions) != 1 || !bytes.Equal(display.Pixels, s.pixels) {
+		t.Fatal("a reactivated display needs the full frame even without new damage")
+	}
+	s.width, s.height = 4, 3
+	c.FlushInto(&display)
+	if cap(display.Pixels) != 4*3*4 || display.packed != nil {
+		t.Fatal("resize retained old pixels")
+	}
+}
+
 func TestFlushDiscardsInvalidatedBatch(t *testing.T) {
 	for _, reason := range []string{"resize", "reconnect", "close", "read failure"} {
 		t.Run(reason, func(t *testing.T) {
@@ -335,6 +376,9 @@ func TestClipboardRejectsRetiredSession(t *testing.T) {
 	c.onRemoteClipboard(current, "current")
 	if text, ok := c.TakeClipboard(); !ok || text != "current" {
 		t.Fatal("active clipboard text lost")
+	}
+	if c.pending != "" {
+		t.Fatal("consumed clipboard text still retained")
 	}
 	c.Close()
 	c.onRemoteClipboard(current, "late")

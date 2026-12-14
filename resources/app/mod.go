@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"maps"
 	"path/filepath"
 	"runtime"
@@ -38,6 +39,8 @@ type connectionTab struct {
 	sessionQuality     rdpclient.Quality
 	toolbar            tabToolbar
 	mirror             *androidMirror
+	androidTap         image.Rectangle
+	androidComposing   bool
 	ssh                *sshTerminal
 	reconnectRequested bool
 	relayHost          *relayHost
@@ -194,7 +197,7 @@ func (m *Mod) Install(c *module.Context) error {
 		}
 	}
 	if m.window != nil {
-		if err := c.Content().Insert(c.Content().Root(), platform.TextInputCaret{ControlID: "rdp-input", Bounds: m.sshCaretRect}); err != nil {
+		if err := c.Content().Insert(c.Content().Root(), platform.TextInputCaret{ControlID: "rdp-input", Bounds: m.sessionCaretRect}); err != nil {
 			return err
 		}
 		m.bindDesktopInput()
@@ -584,7 +587,17 @@ func (m *Mod) flushFrame() {
 	if m.client == nil || m.frame == nil {
 		return
 	}
-	regions, width, height, generation := m.client.Flush()
+	var regions []rdpclient.Region
+	var width, height int
+	var generation uint64
+	if desktop, ok := m.client.(bufferedDesktop); ok {
+		regions, width, height, generation = desktop.FlushInto(&m.frame.display)
+		// The client's reusable region list must not pin the display after
+		// the tab is hidden.
+		defer clear(regions)
+	} else {
+		regions, width, height, generation = m.client.Flush()
+	}
 	if width <= 0 || height <= 0 {
 		return
 	}
@@ -596,6 +609,7 @@ func (m *Mod) flushFrame() {
 
 func (m *Mod) applySessionFrame(regions []rdpclient.Region, width, height int, generation uint64) {
 	if m.frame.Apply(regions, width, height, generation) {
+		m.androidTap = image.Rectangle{}
 		m.node("rdp-frame").SetAttribute("src", m.frame.Source())
 	}
 }
@@ -1189,7 +1203,7 @@ func (m *Mod) launcherKeys(c *module.Context) {
 
 func (m *Mod) bindDesktopInput() {
 	m.window.Keyboard.Ready = func() bool {
-		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.client != nil &&
+		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.nativeInput() &&
 			m.client.Status().State == rdpclient.StateConnected
 	}
 	m.window.Keyboard.OverFrame = func(x, y float32) bool {
@@ -1281,6 +1295,7 @@ func (m *Mod) desktopInputActive() bool {
 }
 
 func (m *Mod) releaseDesktopInput() {
+	m.androidComposing = false
 	m.closeSSHCopyMenu()
 	if m.ssh != nil {
 		m.ssh.selection.dragging = false
@@ -1328,7 +1343,7 @@ func (m *Mod) remoteKeys(state *input.State) bool {
 	if stateNow != rdpclient.StateConnected {
 		return true
 	}
-	if m.mirror != nil {
+	if m.mirror != nil || (m.window != nil && m.isAndroid()) {
 		return m.androidKeys(state)
 	}
 	handled := false
@@ -1651,6 +1666,9 @@ func (m *Mod) pointer(event module.Input) {
 			return
 		}
 		m.pressed[button] = true
+		if m.isAndroid() && event.Event.Button == input.MouseLeft {
+			m.androidTap = image.Rect(x, y, x+1, y+1)
+		}
 		// A tap on the frame is also how a phone gets its keyboard back; the
 		// invisible text field only receives keys once it holds focus.
 		m.focusInput = true
@@ -1808,8 +1826,9 @@ func (m *Mod) click(c *module.Context, id string) {
 			m.resetInput(c)
 		case "tab":
 			if tab := m.tabFor(value); tab != nil {
+				wasActive := tab == m.connectionTab
 				m.activateTab(tab)
-				if tab == m.connectionTab && tab.isAndroid() {
+				if wasActive && tab.isAndroid() {
 					m.selectDisplay(0)
 				}
 			}

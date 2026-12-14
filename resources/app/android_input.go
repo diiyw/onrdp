@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"strings"
 
 	"github.com/onix-engine/onix/input"
@@ -93,11 +94,41 @@ func androidChordKey(key input.KeyCode) uint32 {
 	}
 }
 
-func (m *Mod) androidKeys(state *input.State) bool {
-	run := m.mirror.run
-	if run == nil || run.cancelledForSwitch {
-		return true
+func (m *Mod) androidInputFocus() image.Rectangle {
+	var rect image.Rectangle
+	if m.mirror != nil {
+		run := m.mirror.run
+		if run == nil || run.cancelledForSwitch {
+			return image.Rectangle{}
+		}
+		rect = run.native.InputFocus()
+	} else if client, ok := m.client.(*relayDesktop); ok {
+		rect = client.inputFocus()
 	}
+	// A tap inside a field is a better estimate than the field's corner.
+	// Do not follow hover events after the user has started typing.
+	if rect.Empty() || (rect.Dx() > 1 && !m.androidTap.Empty() && m.androidTap.In(rect)) {
+		return m.androidTap
+	}
+	return rect
+}
+
+func (m *Mod) androidKeys(state *input.State) bool {
+	var run *mirrorRun
+	if m.mirror != nil {
+		run = m.mirror.run
+		if run == nil || run.cancelledForSwitch {
+			return true
+		}
+	}
+	if state.Composing() && !m.androidComposing {
+		if run != nil {
+			run.native.RequestInputFocus()
+		} else if client, ok := m.client.(*relayDesktop); ok {
+			client.send(relay.Input{Kind: "android-focus"})
+		}
+	}
+	m.androidComposing = state.Composing()
 	for _, key := range rdpclient.Keycodes() {
 		down, up := state.KeyPressed(key), state.KeyReleased(key)
 		if !down && !up {
@@ -110,6 +141,16 @@ func (m *Mod) androidKeys(state *input.State) bool {
 		code := androidSpecialKeys[key]
 		if command || (key >= input.KeyF1 && key <= input.KeyF12) {
 			code = androidChordKey(key)
+		}
+		if run == nil {
+			// Relays already translate scancodes into Android key events.
+			if down && !state.KeyPressedDuringComposition(key) && code != 0 {
+				m.desktopKey(key, true)
+			}
+			if up {
+				m.desktopKey(key, false)
+			}
+			continue
 		}
 		var meta uint32
 		if mods&input.ModifierShift != 0 {
@@ -141,6 +182,12 @@ func (m *Mod) androidKeys(state *input.State) bool {
 	for _, edit := range state.TextEdits() {
 		committed.WriteString(edit.Text)
 	}
-	run.native.TypeText(committed.String())
+	if committed.Len() > 0 {
+		if run != nil {
+			run.native.TypeText(committed.String())
+		} else {
+			m.client.SendText(committed.String())
+		}
+	}
 	return true
 }

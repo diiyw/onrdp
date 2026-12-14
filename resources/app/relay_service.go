@@ -152,14 +152,16 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 				}
 			}
 			regions, w, h, generation := client.Flush()
-			if len(regions) == 0 {
-				continue
+			if len(regions) != 0 {
+				if !relay.ValidSize(w, h) {
+					_ = sendRelayClosed(conn, i18n.NewError("中转会话的画面尺寸超出限制"))
+					return
+				}
+				if err := writer.send(conn, regions, w, h, generation); err != nil {
+					return
+				}
 			}
-			if !relay.ValidSize(w, h) {
-				_ = sendRelayClosed(conn, i18n.NewError("中转会话的画面尺寸超出限制"))
-				return
-			}
-			if err := writer.send(conn, regions, w, h, generation); err != nil {
+			if android != nil && android.subscribed && android.syncInputFocus(conn) != nil {
 				return
 			}
 		}
@@ -216,7 +218,7 @@ func applyRelayInput(client remoteClient, event relay.Input, clipboard bool) {
 		if clipboard {
 			client.SetClipboard(event.Text)
 		}
-	case "android-tabs", "android-display", "android-close-app", "android-button":
+	case "android-focus", "android-tabs", "android-display", "android-close-app", "android-button":
 		if android, ok := client.(*relayAndroid); ok {
 			android.toolbarInput(event)
 		}

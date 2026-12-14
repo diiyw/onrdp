@@ -1,5 +1,7 @@
 package relay
 
+import "image"
+
 // Input carries either a graphical input event or an SSH terminal event.
 type Input struct {
 	Kind                               string
@@ -34,8 +36,9 @@ type Update struct {
 	Clipboard     *string
 	Terminal      []byte
 	Challenge     *Challenge
-	AndroidTabs   *AndroidTabs `json:",omitempty"`
-	AndroidApp    *AndroidApp  `json:",omitempty"`
+	AndroidFocus  *image.Rectangle `json:",omitempty"`
+	AndroidTabs   *AndroidTabs     `json:",omitempty"`
+	AndroidApp    *AndroidApp      `json:",omitempty"`
 }
 
 type AndroidTabs struct {

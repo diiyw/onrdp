@@ -4,6 +4,7 @@ package app
 
 import (
 	"encoding/binary"
+	"image"
 	"io"
 	"net"
 	"os"
@@ -197,6 +198,10 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
     else
         echo '  FocusedDisplayId: 0'
     fi ;;
+*'app_process / onrdp.InputFocus '*)
+    size=$(printf '%s' "$*" | sed -n 's/^head -c \([0-9]*\) .*/\1/p')
+    head -c "$size" >/dev/null || exit 1
+    while [ "$(head -c 1 | wc -c)" -eq 1 ]; do echo '900 900 450 0 451 900'; done ;;
 *'app_process / onrdp.AppInfo '*)
     cat > /dev/null
     echo '{"package":"example.app","label":"Example"}'
@@ -343,6 +348,7 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	frame()
 	state.ApplyTextComposition(input.TextComposition{Active: true, Text: "nihao"})
 	frame()
+	wait(func() bool { return m.androidInputFocus() == image.Rect(1, 0, 2, 2) }, m.syncMirror)
 	state.PressKey(input.KeyEnter)
 	state.CommitText("你好")
 	state.CommitText(" OnRDP🙂")
@@ -378,6 +384,17 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	m.mirror.run.MouseButton(0, true, 1, 1)
 	m.mirror.run.MouseButton(0, false, 1, 1)
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 15 }, m.syncMirror)
+	desktop := &connectionTab{selected: "desktop", frame: &frameTexture{}}
+	m.tabs = append(m.tabs, desktop)
+	m.click(c, "tab:desktop")
+	if m.connectionTab != desktop {
+		t.Fatal("desktop tab did not activate")
+	}
+	m.click(c, "tab:"+h.ID)
+	if selected, _ := attribute(c, "display:15", "aria-selected"); m.mirror == nil || m.mirror.display != 15 || selected != "true" {
+		t.Fatal("returning to the Android host did not preserve its selected app display")
+	}
+	m.closeTab(desktop.selected)
 	m.click(c, "tab:"+h.ID)
 	wait(func() bool { return m.status.State == rdpclient.StateConnected && m.mirror.run.display == 0 }, m.syncMirror)
 	m.click(c, "display:7")
@@ -597,6 +614,10 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 			t.Fatalf("relay did not start scrcpy on display %d: %s (%v)", id, data, err)
 		}
 	}
+	m.client.(*relayDesktop).send(relay.Input{Kind: "android-focus"})
+	wait("focus on a static frame", func() bool {
+		return m.androidInputFocus() == image.Rect(1, 0, 2, 2)
+	})
 	generation := m.status.Generation
 	frame()
 	button, _ := m.root.FindByID("display:7")
@@ -610,6 +631,9 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 	state.ReleaseMouse(input.MouseLeft, x, y)
 	frame()
 	waitDisplay(7, generation)
+	if !m.androidInputFocus().Empty() {
+		t.Fatal("relayed focus survived a display switch")
+	}
 	if selected, _ := attribute(c, "display:7", "aria-selected"); selected != "true" {
 		t.Fatal("remote selection did not highlight the app tab")
 	}

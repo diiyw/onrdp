@@ -29,13 +29,13 @@ h3{font-size:14px}
 .shell{background:#f7f7f8;color:#202126;position:relative;width:100vw;height:100vh;overflow:hidden}
 .shell[data-window-frame="true"]{border:1px solid #a9abb2;border-radius:16px}
 .shell[data-window-frame="true"][data-theme="dark"]{border-color:#565b68}
-.sidebar{position:absolute;top:40px;height:calc(100vh - 40px);bottom:0;left:0;width:222px;padding:0 10px;display:flex;flex-direction:column;background:#f0f0f2;border-right:1px solid #d9dade}
+.sidebar{position:absolute;top:40px;height:calc(100vh - 40px);bottom:0;left:0;width:222px;padding-left:10px;display:flex;flex-direction:column;background:#f0f0f2;border-right:1px solid #d9dade}
 .nav-item{position:relative;display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;min-height:30px;height:30px;margin:2px 0;padding:0 9px;color:#565b68;background:transparent;border:0;border-radius:8px;font-size:14px}
 .nav-item:hover{background:#ecedf0}
 .nav-item.selected{color:#2d4eb7;background:#dfe6fb}
 .nav-item img{width:16px;height:16px;flex-shrink:0}
 .nav-label,.group-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.library-scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.library-scroll{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-width:8px;scrollbar-color:#848894 #f0f0f2}
 .group-branch{border-radius:8px}
 .group-header{padding:0}
 .group-toggle{width:100%;height:100%;min-width:0;justify-content:flex-start;gap:8px;padding:0 9px;border:0;color:inherit;font-size:inherit}
@@ -64,6 +64,7 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .ungroup-drop{color:#acacb6}
 :where([data-theme="dark"]) .group-branch[data-drop-target],:where([data-theme="dark"]) .ungroup-drop[data-drop-target]{background:#2b3554;outline-color:#8199e5;color:#b0c3ff}
 .nav-footer{padding:5px 0;flex-shrink:0;border-top:1px solid #d9dade}
+.sidebar-header,#host-list,.ungroup-drop,.nav-footer{margin-right:10px}
 
 .page{position:absolute;top:40px;height:calc(100vh - 40px);bottom:0;left:222px;right:0;display:flex;flex-direction:column;overflow:hidden}
 .heading h1{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -233,7 +234,8 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .heading{border-bottom-color:#151518;background:linear-gradient(to bottom,#323236,#28282b)}
 :where([data-theme="dark"]) .search{border-color:#62636d;background:#202023}
 :where([data-theme="dark"]) .search input{color:#f1f1f3}
-:where([data-theme="dark"]) .list-scroll,:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content{scrollbar-color:#60616c #232326}
+:where([data-theme="dark"]) .library-scroll{scrollbar-color:#656975 #18181b}
+:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content{scrollbar-color:#60616c #232326}
 :where([data-theme="dark"]) .status-dot{background:#91939e}
 :where([data-theme="dark"]) .status-dot.live{background:#8faaff}
 :where([data-theme="dark"]) .empty-art{background:#2b3554;border-color:#8199e5}
@@ -336,10 +338,10 @@ h3{font-size:14px}
 #nav-relay,#nav-settings{width:30px;flex-shrink:0;justify-content:center;padding:0}
 #settings-update-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:3px;background:#21864b}
 :where([data-theme="dark"]) #settings-update-dot{background:#53cf7c}
-.sidebar-toggle{position:absolute;left:208px;top:50%;width:14px;height:38px;min-height:0;padding:0;border-radius:7px 0 0 7px;color:#646974;z-index:8}
+.sidebar-toggle{position:absolute;left:222px;top:50%;width:14px;height:38px;min-height:0;padding:0;border-radius:0 7px 7px 0;color:#646974;z-index:8}
 .sidebar-toggle img{width:11px;height:11px}
 .sidebar-toggle[aria-expanded="true"] .expand-arrow,.sidebar-toggle[aria-expanded="false"] .collapse-arrow{display:none}
-.shell[data-sidebar="false"] .sidebar-toggle{left:0;border-radius:0 7px 7px 0}
+.shell[data-sidebar="false"] .sidebar-toggle{left:0}
 .shell[data-sidebar="false"] .page{left:0}
 #host-details{padding:30px;max-width:780px}
 .detail-name{font-size:24px;overflow-wrap:anywhere}
@@ -359,9 +361,10 @@ h3{font-size:14px}
 .shell[data-session-window="true"] .tool-panels{right:10px;top:44px}
 .fatal{top:40px}
 @media(max-width:719px){
- .sidebar-toggle{left:136px}
+ .sidebar-toggle{left:150px}
  .window-controls button{width:29px}
- .sidebar{width:150px;padding:0 6px}
+ .sidebar{width:150px;padding-left:6px}
+ .sidebar-header,#host-list,.ungroup-drop,.nav-footer{margin-right:8px}
  .page{left:150px}
  .form-columns,.settings-layout{display:block}
  .settings-preferences{width:100%;padding-left:0;border:0}

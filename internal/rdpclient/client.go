@@ -56,8 +56,8 @@ type Config struct {
 }
 
 // Region is a rectangle of RGBA pixels that changed since the previous flush.
-// Pixels is borrowed from the client's scratch buffer and stays valid until the
-// next Flush call.
+// Pixels is borrowed until the next Flush, except for a complete image
+// written to the caller's display buffer by FlushInto.
 type Region struct {
 	Pixels []byte
 	X      int
@@ -220,8 +220,9 @@ func (c *Client) TakeClipboard() (string, bool) {
 	if !c.hasPending {
 		return "", false
 	}
-	c.hasPending = false
-	return c.pending, true
+	text := c.pending
+	c.pending, c.hasPending = "", false
+	return text, true
 }
 
 func (c *Client) notify() {
@@ -302,6 +303,7 @@ func (c *Client) Close() {
 	c.rdp = nil
 	c.state = StateClosed
 	c.closed = true
+	c.pending, c.hasPending = "", false
 	c.dirty = c.dirty[:0]
 	c.full = false
 	c.mu.Unlock()
@@ -316,6 +318,13 @@ func (c *Client) Close() {
 // pixels are borrowed until the next Flush; only one goroutine may call Flush.
 // At a fixed resolution this path allocates only its initial one-frame scratch.
 func (c *Client) Flush() (regions []Region, width, height int, generation uint64) {
+	return c.FlushInto(nil)
+}
+
+// FlushInto lets the window thread supply its texture's CPU pixels. A missing
+// buffer requests a full repaint, including when returning to an idle tab.
+// Pass nil for a consumer that only needs packed regions, such as the relay.
+func (c *Client) FlushInto(display *DisplayBuffer) (regions []Region, width, height int, generation uint64) {
 	c.paintMu.Lock()
 	defer c.paintMu.Unlock()
 	clear(c.regions[:])
@@ -352,17 +361,20 @@ func (c *Client) Flush() (regions []Region, width, height int, generation uint64
 	generation = c.generation
 	c.mu.Unlock()
 
+	var buffer []byte
+	if display != nil {
+		pending, buffer = display.Prepare(fbWidth, fbHeight, pending)
+	} else if len(pending) > 0 {
+		// Non-overlapping, clipped damage fits in one screen.
+		size := fbWidth * fbHeight * 4
+		if cap(c.scratch) != size {
+			c.scratch = make([]byte, size)
+		}
+		buffer = c.scratch
+	}
 	if len(pending) == 0 {
 		return nil, fbWidth, fbHeight, generation
 	}
-
-	// Non-overlapping, clipped damage fits in one screen, even when callbacks
-	// arrive much faster than rendering. Shrinking also releases oversized RAM.
-	size := fbWidth * fbHeight * 4
-	if cap(c.scratch) != size {
-		c.scratch = make([]byte, size)
-	}
-	buffer := c.scratch[:size]
 
 	regions = c.regions[:0]
 	offset := 0

@@ -154,14 +154,42 @@ func (m *Mod) activateTab(tab *connectionTab) {
 }
 
 func (m *Mod) useTab(tab *connectionTab) {
+	if old := m.connectionTab; old != nil && old != tab && old.detached == nil && old.frame != nil {
+		old.hideFrame()
+	}
 	m.connectionTab = tab
 	tab.frame.previous = m.library.frame.previous
-	tab.frame.restoreTexture()
 	if m.images != nil {
 		m.images.Provider = tab.frame
 	}
+	// Repaint discarded frames immediately, even on a static desktop with
+	// no more protocol notifications coming.
+	if tab.frame.version != 0 && tab.frame.buffer == nil {
+		if tab.ssh != nil {
+			m.paintSSH()
+		} else {
+			m.flushFrame()
+		}
+	} else {
+		tab.frame.restoreTexture()
+	}
 	m.node("rdp-frame").SetAttribute("src", tab.frame.Source())
 	m.syncSSHStageBackground()
+}
+
+// Keep the protocol framebuffer or terminal cells while a tab is hidden.
+// A detached window still needs its own display, and streaming clients that
+// cannot replay an idle frame need their last CPU image for restoration.
+func (tab *connectionTab) hideFrame() {
+	if tab.ssh != nil {
+		tab.ssh.screen = nil
+		tab.ssh.repaint = true
+		tab.frame.dropFrame()
+	} else if _, ok := tab.client.(bufferedDesktop); ok {
+		tab.frame.dropFrame()
+	} else {
+		tab.frame.releaseTexture()
+	}
 }
 
 func (tab *connectionTab) close() {
@@ -200,7 +228,7 @@ func (m *Mod) closeTab(id string) {
 }
 
 func (m *Mod) nativeInput() bool {
-	return m.window != nil && m.window.Keyboard.Ready != nil && m.client != nil
+	return m.window != nil && m.window.Keyboard.Ready != nil && m.client != nil && !m.isAndroid()
 }
 
 func (m *Mod) updateInputControl() {

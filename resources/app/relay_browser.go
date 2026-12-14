@@ -259,6 +259,7 @@ func (m *Mod) startRelaySession(h *relayHost) {
 		m.client = client
 		if h.host.Protocol == store.Android {
 			m.relayTabs = nil
+			m.androidTap = image.Rectangle{}
 			m.listDirty = true
 			m.renderToolbar()
 			client.send(relay.Input{Kind: "android-tabs"})

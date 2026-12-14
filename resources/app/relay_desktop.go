@@ -26,10 +26,14 @@ type relayDesktop struct {
 	status       rdpclient.Snapshot
 	frame        *image.RGBA
 	dirty        image.Rectangle
+	compressed   bytes.Reader
+	inflater     io.ReadCloser
+	tilePixels   []byte
 	scratch      []byte
 	regions      [1]rdpclient.Region
 	clipboard    string
 	hasClipboard bool
+	focus        image.Rectangle
 	android      *androidTabList // immutable once published to the UI thread
 }
 
@@ -139,6 +143,10 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	if update.Clipboard != nil {
 		d.clipboard, d.hasClipboard = *update.Clipboard, true
 	}
+	if rect := update.AndroidFocus; rect != nil && d.frame != nil && update.Width == d.status.Width &&
+		update.Height == d.status.Height && update.Generation == d.status.Generation && rect.In(d.frame.Bounds()) {
+		d.focus = *rect
+	}
 	tile := update.Frame
 	if tile == nil {
 		return nil
@@ -155,18 +163,13 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	}
 	pixels := tile.Data
 	if tile.Compressed {
-		reader := flate.NewReader(bytes.NewReader(tile.Data))
-		data, err := io.ReadAll(io.LimitReader(reader, int64(length)+1))
-		reader.Close()
-		if err != nil {
-			return relay.ErrConnection
-		}
-		pixels = data
+		pixels = d.inflateTile(tile.Data, length)
 	}
 	if len(pixels) != length {
 		return relay.ErrConnection
 	}
 	if d.frame == nil || d.status.Width != w || d.status.Height != h || d.status.Generation != update.Generation {
+		d.focus = image.Rectangle{}
 		d.frame = image.NewRGBA(image.Rect(0, 0, w, h))
 		d.status.Width, d.status.Height, d.status.Generation = w, h, update.Generation
 		d.dirty = d.frame.Bounds()
@@ -178,6 +181,36 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	d.dirty = d.dirty.Union(image.Rect(tile.X, tile.Y, tile.X+tile.Width, tile.Y+tile.Height))
 	d.status.State = rdpclient.StateConnected
 	return nil
+}
+
+// Each tile is a separate DEFLATE stream. Reuse the decoder and validate the
+// exact output size before any pixels are committed to the framebuffer.
+func (d *relayDesktop) inflateTile(data []byte, length int) []byte {
+	d.compressed.Reset(data)
+	defer d.compressed.Reset(nil)
+	if d.inflater == nil {
+		d.inflater = flate.NewReader(&d.compressed)
+	} else if err := d.inflater.(flate.Resetter).Reset(&d.compressed, nil); err != nil {
+		return nil
+	}
+	defer d.inflater.Close()
+	if cap(d.tilePixels) < length {
+		d.tilePixels = make([]byte, length)
+	}
+	pixels := d.tilePixels[:length]
+	if _, err := io.ReadFull(d.inflater, pixels); err != nil {
+		return nil
+	}
+	if _, err := io.ReadFull(d.inflater, pixels[:1]); err != io.EOF {
+		return nil
+	}
+	return pixels
+}
+
+func (d *relayDesktop) inputFocus() image.Rectangle {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.focus
 }
 
 func (d *relayDesktop) androidTabs() *androidTabList {
@@ -193,25 +226,40 @@ func (d *relayDesktop) Status() rdpclient.Snapshot {
 }
 
 func (d *relayDesktop) Flush() ([]rdpclient.Region, int, int, uint64) {
+	return d.FlushInto(nil)
+}
+
+func (d *relayDesktop) FlushInto(display *rdpclient.DisplayBuffer) ([]rdpclient.Region, int, int, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	status := d.status
 	rect := d.dirty
+	if display != nil && d.frame != nil && len(display.Pixels) != len(d.frame.Pix) {
+		rect = d.frame.Bounds()
+	}
 	if rect.Empty() {
 		return nil, status.Width, status.Height, status.Generation
 	}
-	stride := rect.Dx() * 4
-	size := stride * rect.Dy()
-	if cap(d.scratch) < size {
-		d.scratch = make([]byte, size)
+	var pixels []byte
+	if display != nil {
+		damage := []rdpclient.Rect{{X: rect.Min.X, Y: rect.Min.Y, Width: rect.Dx(), Height: rect.Dy()}}
+		damage, pixels = display.Prepare(status.Width, status.Height, damage)
+		r := damage[0]
+		rect = image.Rect(r.X, r.Y, r.X+r.Width, r.Y+r.Height)
+	} else {
+		size := rect.Dx() * rect.Dy() * 4
+		if cap(d.scratch) < size || cap(d.scratch) > len(d.frame.Pix) {
+			d.scratch = make([]byte, size)
+		}
+		pixels = d.scratch[:size]
 	}
-	d.scratch = d.scratch[:size]
+	stride := rect.Dx() * 4
 	for y := range rect.Dy() {
 		offset := d.frame.PixOffset(rect.Min.X, rect.Min.Y+y)
-		copy(d.scratch[y*stride:(y+1)*stride], d.frame.Pix[offset:offset+stride])
+		copy(pixels[y*stride:(y+1)*stride], d.frame.Pix[offset:offset+stride])
 	}
 	d.dirty = image.Rectangle{}
-	d.regions[0] = rdpclient.Region{X: rect.Min.X, Y: rect.Min.Y, Width: rect.Dx(), Height: rect.Dy(), Pixels: d.scratch}
+	d.regions[0] = rdpclient.Region{X: rect.Min.X, Y: rect.Min.Y, Width: rect.Dx(), Height: rect.Dy(), Pixels: pixels}
 	return d.regions[:], status.Width, status.Height, status.Generation
 }
 
@@ -261,6 +309,11 @@ func (d *relayDesktop) SendText(text string) {
 func (d *relayDesktop) MouseMove(x, y int) { d.send(relay.Input{Kind: "move", X: x, Y: y}) }
 
 func (d *relayDesktop) MouseButton(button int, down bool, x, y int) {
+	if down && button == 0 {
+		d.mu.Lock()
+		d.focus = image.Rectangle{}
+		d.mu.Unlock()
+	}
 	d.send(relay.Input{Kind: "button", X: x, Y: y, Button: button, Down: down})
 }
 

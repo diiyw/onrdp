@@ -316,16 +316,22 @@ func (m *Mod) updateSSH() {
 		m.host.WakeAt(deadline)
 	}
 	if s.repaint {
-		s.repaint = false
-		frame, err := s.render()
-		if err != nil {
-			s.cancel()
-			m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
-			m.dirty = true
-			return
-		}
-		w, h := frame.Rect.Dx(), frame.Rect.Dy()
-		m.applySessionFrame([]rdpclient.Region{{Width: w, Height: h, Pixels: frame.Pix}}, w, h, 0)
+		m.paintSSH()
 		m.syncSSHStageBackground()
 	}
+}
+
+func (m *Mod) paintSSH() {
+	s := m.ssh
+	s.repaint = false
+	frame, err := s.render()
+	if err != nil {
+		s.cancel()
+		m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
+		m.dirty = true
+		return
+	}
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	m.frame.display.Pixels = frame.Pix
+	m.applySessionFrame([]rdpclient.Region{{Width: w, Height: h, Pixels: frame.Pix}}, w, h, 0)
 }

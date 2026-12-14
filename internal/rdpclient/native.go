@@ -97,6 +97,7 @@ func (s *nativeSession) run(cfg Config) {
 			c.state = StateConnecting
 		} else {
 			c.state = StateClosed
+			c.rdp = nil
 		}
 		c.mu.Unlock()
 		c.notify()

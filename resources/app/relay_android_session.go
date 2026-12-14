@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"time"
 
 	"github.com/onix-engine/onix/input"
@@ -17,6 +18,7 @@ type relayAndroid struct {
 	clipboard    bool
 	subscribed   bool
 	sentRevision uint64
+	sentFocus    image.Rectangle
 	sentApps     map[string]bool
 	generation   uint64
 	pixels       []byte
@@ -50,12 +52,15 @@ func (a *relayAndroid) startDisplay(id int) {
 	a.mirrorRun = a.mirror.run
 	clear(a.modifiers)
 	a.generation++
+	a.sentFocus = image.Rectangle{}
 	a.wake()
 }
 
 func (a *relayAndroid) toolbarInput(event relay.Input) {
 	mirror := a.mirror
 	switch event.Kind {
+	case "android-focus":
+		a.native.RequestInputFocus()
 	case "android-tabs":
 		a.subscribed = true
 		a.wake()
@@ -146,6 +151,17 @@ func (a *relayAndroid) syncToolbar(conn *relay.Conn) error {
 	}
 	a.sentRevision = mirror.tabsRevision
 	return nil
+}
+
+// Focus may move even on a static frame. Send geometry only after the
+// corresponding frame size and display generation have reached the client.
+func (a *relayAndroid) syncInputFocus(conn *relay.Conn) error {
+	rect := a.native.InputFocus()
+	if rect == a.sentFocus {
+		return nil
+	}
+	a.sentFocus = rect
+	return conn.Send(relay.Update{AndroidFocus: &rect, Width: a.width, Height: a.height, Generation: a.generation})
 }
 
 func (a *relayAndroid) Status() rdpclient.Snapshot {

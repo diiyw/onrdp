@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,6 +21,84 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 )
+
+func TestRelayDisplayRestoresLatestPixelsAndReusesStorage(t *testing.T) {
+	_, m, _, _ := mountRuntimeWorldSize(t, 1024, 700)
+	d := &relayDesktop{}
+	tab := &connectionTab{client: d, frame: &frameTexture{tabID: "relay"}}
+	defer tab.frame.Dispose()
+	m.activateTab(tab)
+	update := relay.Update{Width: 8, Height: 6, Generation: 1,
+		Frame: &relay.Frame{Width: 8, Height: 6, Data: bytes.Repeat([]byte{17}, 8*6*4)}}
+	flush := func() {
+		t.Helper()
+		if err := d.apply(update); err != nil {
+			t.Fatal(err)
+		}
+		m.flushFrame()
+		if !bytes.Equal(tab.frame.buffer, d.frame.Pix) || &tab.frame.buffer[0] == &d.frame.Pix[0] {
+			t.Fatal("display must match the remote frame and be independent of network writes")
+		}
+	}
+	flush()
+	pixels := &tab.frame.buffer[0]
+	texture := tab.frame.texture
+	update.Frame = &relay.Frame{X: 2, Y: 1, Width: 2, Height: 2, Data: bytes.Repeat([]byte{42}, 16)}
+	flush()
+	if tab.frame.texture != texture || &tab.frame.buffer[0] != pixels || d.scratch != nil {
+		t.Fatal("partial update replaced the display or allocated another frame")
+	}
+	update.Generation++
+	flush()
+	if tab.frame.texture == texture || &tab.frame.buffer[0] != pixels {
+		t.Fatal("same-size reconnect should replace just the texture")
+	}
+	m.route("hosts")
+	if tab.frame.texture != nil || tab.frame.buffer != nil || tab.frame.display.Pixels != nil || d.regions[0].Pixels != nil {
+		t.Fatal("background tab retained display pixels")
+	}
+	m.activateTab(tab)
+	if !bytes.Equal(tab.frame.buffer, d.frame.Pix) {
+		t.Fatal("static desktop did not repaint on reactivation")
+	}
+	m.route("hosts")
+	update.Frame.X = 0
+	if err := d.apply(update); err != nil {
+		t.Fatal(err)
+	}
+	m.activateTab(tab)
+	if !bytes.Equal(tab.frame.buffer, d.frame.Pix) {
+		t.Fatal("repaint lost unchanged areas or background updates")
+	}
+}
+
+func TestRelayCompressedTileReuseAndValidation(t *testing.T) {
+	encode := func(data []byte) []byte {
+		var buf bytes.Buffer
+		writer, _ := flate.NewWriter(&buf, flate.BestSpeed)
+		writer.Write(data)
+		writer.Close()
+		return buf.Bytes()
+	}
+	d := &relayDesktop{}
+	data := bytes.Repeat([]byte{11, 22, 33, 255}, 64)
+	valid := encode(data)
+	update := relay.Update{Width: 8, Height: 8, Frame: &relay.Frame{Width: 8, Height: 8, Data: valid, Compressed: true}}
+	if err := d.apply(update); err != nil {
+		t.Fatal(err)
+	}
+	decoder, pixels := d.inflater, &d.tilePixels[0]
+	for _, invalid := range [][]byte{encode(data[:len(data)-1]), encode(append(data, 1)), valid[:len(valid)-1]} {
+		update.Frame.Data = invalid
+		if err := d.apply(update); err != relay.ErrConnection || !bytes.Equal(d.frame.Pix, data) {
+			t.Fatal("invalid compressed data should be rejected before updating the image")
+		}
+	}
+	update.Frame.Data = valid
+	if err := d.apply(update); err != nil || d.inflater != decoder || &d.tilePixels[0] != pixels || d.compressed.Size() != 0 {
+		t.Fatal("failed to reuse the decoder or release the compressed input")
+	}
+}
 
 func TestRelayOpensRemoteHostFromLibrary(t *testing.T) {
 	t.Run("direct", func(t *testing.T) { testRelayOpensRemoteHostFromLibrary(t, false) })

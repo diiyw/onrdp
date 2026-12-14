@@ -173,27 +173,6 @@ func (m *Mod) copySSHSelection() {
 	}
 }
 
-func (m *Mod) sshCaretRect() (input.TextInputRect, bool) {
-	if m.page != "rdp" || m.ssh == nil || m.status.State != rdpclient.StateConnected || m.confirm != "" || m.picker != nil {
-		return input.TextInputRect{}, false
-	}
-	bounds, ok := m.node("rdp-frame").Bounds()
-	if !ok {
-		return input.TextInputRect{}, false
-	}
-	scale, offsetX, offsetY, ok := fitSessionFrame(bounds, m.frame.width, m.frame.height)
-	if !ok {
-		return input.TextInputRect{}, false
-	}
-	cursor := m.ssh.CursorPosition()
-	return input.TextInputRect{
-		X:      bounds.X + offsetX + float32(sshPadding+cursor.X*sshCellWidth)*scale,
-		Y:      bounds.Y + offsetY + float32(sshPadding+cursor.Y*sshCellHeight)*scale,
-		Width:  1,
-		Height: sshCellHeight * scale,
-	}, true
-}
-
 var sshKeys = map[input.KeyCode]rune{
 	input.KeyEscape: vt.KeyEscape, input.KeyTab: vt.KeyTab, input.KeyKPEnter: vt.KeyEnter,
 	input.KeyUp: vt.KeyUp, input.KeyDown: vt.KeyDown, input.KeyRight: vt.KeyRight, input.KeyLeft: vt.KeyLeft,
