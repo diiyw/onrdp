@@ -81,7 +81,8 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 	for i, d := range displays {
 		if !d.TasksKnown && d.App == "" {
 			if old, ok := displayByID(before, d.ID); ok {
-				displays[i].App, displays[i].TaskID, displays[i].Home = old.App, old.TaskID, old.Home
+				displays[i].App, displays[i].TaskID = old.App, old.TaskID
+				displays[i].Home, displays[i].Inactive = old.Home, old.Inactive
 			}
 		}
 	}
@@ -90,7 +91,9 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 	mirror.indexed = true
 	current, exists := displayByID(displays, mirror.display)
 	old, _ := displayByID(before, mirror.display)
-	focused := slices.IndexFunc(displays, func(d scrcpy.Display) bool { return d.Focused && (d.ID == 0 || d.App != "") })
+	focused := slices.IndexFunc(displays, func(d scrcpy.Display) bool {
+		return d.Focused && (d.ID == 0 || (d.App != "" && !d.Inactive))
+	})
 	focusChanged := focused >= 0 && mirror.lastFocus != displays[focused].ID
 	if focused >= 0 {
 		mirror.lastFocus = displays[focused].ID
@@ -114,12 +117,12 @@ func (mirror *androidMirror) updateDisplays(displays []scrcpy.Display) int {
 	// An injected launcher tap can leave global input focus on the launcher
 	// even after the emulator opens the app on a separate display.
 	for _, d := range slices.Backward(displays) {
-		if d.ID == 0 || d.ID == mirror.display {
+		if d.ID == 0 || d.ID == mirror.display || d.Inactive {
 			continue
 		}
 		old, exists := displayByID(before, d.ID)
 		newDisplay := !exists && d.App != ""
-		openedApp := exists && old.TasksKnown && old.App == "" && d.App != ""
+		openedApp := exists && old.TasksKnown && (old.App == "" || old.Inactive) && d.App != ""
 		if newDisplay || openedApp {
 			return d.ID
 		}

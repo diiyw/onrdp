@@ -82,11 +82,10 @@ import (
 	"math"
 
 	"github.com/onix-engine/onix"
-	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
 
-func observeWindow(app *onix.App, _ *window.Context, w *platform.DesktopWindow) (poll, release func(), err error) {
+func observeWindow(app *onix.App, w *platform.DesktopWindow) (poll, release func(), err error) {
 	ctx := app.Context
 	id := ctx.NativeX11Window()
 	if id == 0 {

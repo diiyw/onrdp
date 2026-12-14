@@ -15,25 +15,24 @@ static BOOL keyboardFocused(NSWindow *window) {
 	return NSApp.active && window.isKeyWindow && !window.attachedSheet;
 }
 
-static uintptr_t monitorWindowKeys(uintptr_t handle, uintptr_t launcherHandle) {
+static uintptr_t monitorWindowKeys(uintptr_t handle) {
 	// Let held letters generate normal AppKit text input in the terminal.
 	[[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
 	NSWindow *window = (NSWindow *)handle;
-	NSWindow *launcher = (NSWindow *)launcherHandle;
 	// An app-local monitor delivers window events before menu equivalents.
 	NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged;
 	id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *key) {
 		if ((key.window ?: NSApp.keyWindow) != window || !keyboardFocused(window))
 			return key;
-		// Handle physical Escape before either AppKit or the remote keyboard takes it.
+		// Deliver both halves of Escape directly to Onix before AppKit can
+		// exit fullscreen. Android and SSH use the view's text input path
+		// even when native keyboard capture is off.
 		NSEventModifierFlags shortcuts = NSEventModifierFlagCommand | NSEventModifierFlagControl |
 		                                NSEventModifierFlagOption | NSEventModifierFlagShift;
-		if (!(key.modifierFlags & shortcuts) && (key.type == NSEventTypeKeyDown || key.type == NSEventTypeKeyUp) &&
-		    key.keyCode == kVK_Escape && (window.styleMask & NSWindowStyleMaskFullScreen)) {
-			if (key.type == NSEventTypeKeyDown && !key.isARepeat) [launcher performClose:nil];
-			return nil;
-		}
-		if (!objc_getAssociatedObject(window, &captureKey)) return key;
+		BOOL fullscreenEscape = (key.type == NSEventTypeKeyDown || key.type == NSEventTypeKeyUp) &&
+		                        key.keyCode == kVK_Escape && !(key.modifierFlags & shortcuts) &&
+		                        (window.styleMask & NSWindowStyleMaskFullScreen);
+		if (!fullscreenEscape && !objc_getAssociatedObject(window, &captureKey)) return key;
 		NSView *view = window.contentView;
 		switch (key.type) {
 		case NSEventTypeKeyDown: [view keyDown:key]; break;
@@ -75,8 +74,8 @@ import "C"
 
 import "github.com/onix-engine/onix/window"
 
-func monitorMacWindowKeys(ctx, launcher *window.Context) func() {
-	monitor := C.monitorWindowKeys(C.uintptr_t(ctx.NativeHandle()), C.uintptr_t(launcher.NativeHandle()))
+func monitorMacWindowKeys(ctx *window.Context) func() {
+	monitor := C.monitorWindowKeys(C.uintptr_t(ctx.NativeHandle()))
 	return func() { C.removeWindowKeyMonitor(monitor) }
 }
 

@@ -107,9 +107,10 @@ type Display struct {
 	ID      int
 	Name    string
 	Focused bool // Global Android input focus, when reported by the device.
-	// App identifies the foreground standard activity. TaskID is nonzero only
+	// App identifies the app on this display. TaskID is nonzero only
 	// for a visible root containing exactly that single application task.
 	App        string
+	Inactive   bool // The app screen has no visible root. Allow selection without auto-switching.
 	TaskID     int
 	TasksKnown bool
 	Home       bool

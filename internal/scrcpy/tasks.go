@@ -11,40 +11,23 @@ import (
 	"onrdp/internal/i18n"
 )
 
-// Android prints root tasks front to back. Only the first visible root on a
-// display can identify its foreground app. Never remove a root that groups
-// other tasks (split screen, a launcher, or an organizer).
+// Android prints root tasks front to back. Prefer the first visible root on
+// each display, including a launcher. An inactive app screen may have none
+// marked visible, but its top task still identifies the screen.
 func applyTasks(displays []Display, listing string) {
 	type rootTask struct {
 		id, display, count, child int
-		standard, home, visible   bool
-		app                       string
+		visible                   bool
+		kind, topApp, taskApp     string
 	}
-	seen := make(map[int]bool)
+	roots := make(map[int]rootTask)
 	var root rootTask
-	recognized := false
 	finish := func() {
 		if root.id <= 0 || root.display < 0 {
 			return
 		}
-		for i := range displays {
-			d := &displays[i]
-			if d.ID != root.display {
-				continue
-			}
-			d.hasRoot = true
-			if !root.visible || seen[root.display] {
-				return
-			}
-			seen[root.display] = true
-			d.Home = root.home
-			if !root.standard {
-				return
-			}
-			d.App = root.app
-			if root.count == 1 && root.child == root.id && root.app != "" {
-				d.TaskID = root.id
-			}
+		if prev, ok := roots[root.display]; !ok || (!prev.visible && root.visible) {
+			roots[root.display] = root
 		}
 	}
 	for line := range strings.SplitSeq(listing, "\n") {
@@ -63,28 +46,58 @@ func applyTasks(displays []Display, listing string) {
 					}
 				}
 			}
-			recognized = recognized || (root.id > 0 && root.display >= 0)
 		case strings.HasPrefix(line, "configuration="):
-			root.standard = strings.Contains(line, "mActivityType=standard ")
-			root.home = strings.Contains(line, "mActivityType=home ")
+			_, value, _ := strings.Cut(line, "mActivityType=")
+			kind, _, _ := strings.Cut(value, " ")
+			root.kind = strings.TrimRight(kind, "}")
 		case strings.HasPrefix(line, "taskId="):
 			root.count++
-			id, _, _ := strings.Cut(strings.TrimPrefix(line, "taskId="), ":")
+			id, task, _ := strings.Cut(strings.TrimPrefix(line, "taskId="), ":")
 			root.child, _ = strconv.Atoi(id)
+			root.taskApp = taskPackage(task)
 			if strings.Contains(" "+line+" ", " visible=true ") {
 				root.visible = true
-				if _, component, ok := strings.Cut(line, "topActivity=ComponentInfo{"); ok {
-					if pkg, _, ok := strings.Cut(component, "/"); ok {
-						root.app = pkg
-					}
+			}
+			if _, component, ok := strings.Cut(line, "topActivity=ComponentInfo{"); ok {
+				if pkg, _, ok := strings.Cut(component, "/"); ok && packageName.MatchString(pkg) {
+					root.topApp = pkg
 				}
 			}
 		}
 	}
 	finish()
 	for i := range displays {
-		displays[i].TasksKnown = recognized
+		d := &displays[i]
+		root, ok := roots[d.ID]
+		d.TasksKnown = len(roots) > 0
+		d.hasRoot = ok
+		d.Home = root.visible && root.kind == "home"
+		d.App, d.TaskID, d.Inactive = "", 0, false
+		appScreen := d.ID != 0 && !d.capture
+		if root.kind != "standard" || (!root.visible && !appScreen) {
+			continue
+		}
+		d.App = root.topApp
+		if d.App == "" && appScreen && root.count == 1 {
+			d.App = root.taskApp
+		}
+		d.Inactive = d.App != "" && !root.visible
+		// Only a confirmed, independent foreground task can be removed or moved.
+		if root.visible && root.topApp != "" && root.count == 1 && root.child == root.id {
+			d.TaskID = root.id
+		}
 	}
+}
+
+// The task name after "taskId=...:" can be a flattened component, a
+// package name, or a placeholder such as "unknown".
+func taskPackage(task string) string {
+	name, _, _ := strings.Cut(strings.TrimSpace(task), " ")
+	pkg, _, component := strings.Cut(name, "/")
+	if (!component && !strings.Contains(pkg, ".")) || !packageName.MatchString(pkg) {
+		return ""
+	}
+	return pkg
 }
 
 type taskMove struct {

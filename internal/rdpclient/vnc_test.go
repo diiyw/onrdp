@@ -105,6 +105,8 @@ func testVNCSession(t *testing.T, quality Quality, preferRaw bool, format, red, 
 	client.KeyDown(Key{Scancode: 0x1e}, true)
 	client.KeyUp(Key{Scancode: 0x2a})
 	client.KeyUp(Key{Scancode: 0x1e}) // Releases keep the keysym from the press.
+	client.KeyDown(Escape[0], false)
+	client.KeyUp(Escape[0])
 	client.MouseButton(1, true, 1, 0)
 	client.Wheel(1, 0, 1, false)
 	client.MouseButton(1, false, 1, 0)
@@ -192,6 +194,8 @@ func runVNCFixture(socket net.Conn, updated chan<- struct{}, encodings, format, 
 		{"A repeat", nil, []byte{4, 1, 0, 0, 0, 0, 0, 'A'}},
 		{"Shift release", nil, []byte{4, 0, 0, 0, 0, 0, 0xff, 0xe1}},
 		{"A release", nil, []byte{4, 0, 0, 0, 0, 0, 0, 'A'}},
+		{"Escape press", nil, []byte{4, 1, 0, 0, 0, 0, 0xff, 0x1b}},
+		{"Escape release", nil, []byte{4, 0, 0, 0, 0, 0, 0xff, 0x1b}},
 		{"right mouse button press", nil, []byte{5, 4, 0, 1, 0, 0}},
 		{"wheel maintains held button", nil, []byte{5, 12, 0, 1, 0, 0, 5, 4, 0, 1, 0, 0}},
 		{"right mouse button release", nil, []byte{5, 0, 0, 1, 0, 0}},

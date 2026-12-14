@@ -17,11 +17,10 @@ import "C"
 import (
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/ecs"
-	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
 
-func observeWindow(app *onix.App, launcher *window.Context, w *platform.DesktopWindow) (poll, release func(), err error) {
+func observeWindow(app *onix.App, w *platform.DesktopWindow) (poll, release func(), err error) {
 	ctx := app.Context
 	handle := C.uintptr_t(ctx.NativeHandle())
 	// Keep running updates for hidden windows. Skip the render stage so Metal
@@ -43,7 +42,7 @@ func observeWindow(app *onix.App, launcher *window.Context, w *platform.DesktopW
 		session = 1
 	}
 	controls := C.onrdpWatchMacWindow(handle, session)
-	removeMonitor := monitorMacWindowKeys(ctx, launcher)
+	removeMonitor := monitorMacWindowKeys(ctx)
 	w.Activate = func() { C.onrdpActivateMacWindow(handle) }
 	release = func() {
 		removeMonitor()

@@ -144,6 +144,30 @@ func TestToolbarBlocksRemoteButtonsAndReleasesExistingDrags(t *testing.T) {
 	}
 }
 
+func TestAndroidToolbarFitsTwoAppScreens(t *testing.T) {
+	for _, width := range []int{420, 640, 1024} {
+		c, m := mountFixtureSize(t, width, 700)
+		m.mirror = &androidMirror{androidTabList: androidTabList{display: 15,
+			displays: []scrcpy.Display{{ID: 0}, {ID: 7, App: "first.app", TaskID: 11}, {ID: 15, App: "second.app", TaskID: 13}},
+		}}
+		m.route("rdp")
+		m.renderDisplays()
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+		strip, _ := m.node("android-tabs").Bounds()
+		left := strip.X
+		for _, id := range []string{"display-item:7", "display-item:15"} {
+			tab, ok := m.root.FindByID(id)
+			bounds, laidOut := tab.Bounds()
+			if !ok || !laidOut || bounds.Width < 56 || bounds.X < left || bounds.X+bounds.Width > strip.X+strip.Width {
+				t.Errorf("width %d: %s clipped or overlapping: tab=%+v strip=%+v", width, id, bounds, strip)
+			}
+			left = bounds.X + bounds.Width
+		}
+	}
+}
+
 func TestAndroidToolbarAppScreenControls(t *testing.T) {
 	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
 	icon := image.NewRGBA(image.Rect(0, 0, 48, 48))

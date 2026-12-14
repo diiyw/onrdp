@@ -80,6 +80,20 @@ type androidDeviceFixture struct {
 	exited, videoArgsLog string
 }
 
+func (d androidDeviceFixture) expectKey(t *testing.T, name string, code uint32) {
+	t.Helper()
+	for _, action := range []byte{0, 1} {
+		select {
+		case packet := <-d.keys:
+			if len(packet) != 14 || packet[0] != 0 || packet[1] != action || binary.BigEndian.Uint32(packet[2:6]) != code {
+				t.Fatalf("%s action %d: packet %x", name, action, packet)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not send action %d", name, action)
+		}
+	}
+}
+
 func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 	t.Helper()
 	dir := t.TempDir()
@@ -174,7 +188,7 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
     if [ ! -e "$MIRROR_TEST_EXIT.other" ]; then
         echo "RootTask id=77 displayId=7 userId=0"
         echo " configuration={mActivityType=standard info}"
-        echo " taskId=77: other.app visible=true topActivity=ComponentInfo{other.app/Main}"
+        echo " taskId=77: other.app visible=${MIRROR_TEST_OTHER_VISIBLE:-true} topActivity=ComponentInfo{other.app/Main}"
     fi
     if [ -e "$MIRROR_TEST_OPEN" ] && [ ! -e "$MIRROR_TEST_EXIT" ]; then
         display=14
@@ -346,6 +360,12 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	frame()
 	state.ReleaseKey(input.KeyEscape)
 	frame()
+	// Once composition ends, the same key must reach Android as Back.
+	state.PressKey(input.KeyEscape)
+	frame()
+	state.ReleaseKey(input.KeyEscape)
+	frame()
+	device.expectKey(t, "fullscreen Escape", 4)
 	state.ApplyTextComposition(input.TextComposition{Active: true, Text: "nihao"})
 	frame()
 	wait(func() bool { return m.androidInputFocus() == image.Rect(1, 0, 2, 2) }, m.syncMirror)
@@ -415,16 +435,7 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 	}{{"android-back", 4}, {"android-key:home", 3}, {"android-key:recents", 187},
 		{"android-key:volume-down", 25}, {"android-key:volume-up", 24}, {"android-key:power", 26}} {
 		m.click(c, button.id)
-		for _, action := range []byte{0, 1} {
-			select {
-			case packet := <-device.keys:
-				if packet[0] != 0 || packet[1] != action || binary.BigEndian.Uint32(packet[2:6]) != button.code {
-					t.Fatalf("%s action %d: packet %x", button.id, action, packet)
-				}
-			case <-time.After(time.Second):
-				t.Fatalf("%s did not send action %d", button.id, action)
-			}
-		}
+		device.expectKey(t, button.id, button.code)
 	}
 	m.click(c, "display:15")
 	_, runWindowFrame := launcherFrames(t, childRuntime, world)
@@ -559,7 +570,8 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 
 func TestRelayedAndroidAppTabs(t *testing.T) {
 	device := startAndroidDeviceFixture(t)
-	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)
+	t.Setenv("MIRROR_TEST_OTHER_VISIBLE", "false")
+	c, m, runtime, world := mountRuntimeWorldSize(t, 640, 700)
 	state, frame := launcherFrames(t, runtime, world)
 	host := store.Host{ID: "phone", Name: "My Phone", Protocol: store.Android, Address: "10.0.0.1:5555", Wireless: true}
 	if err := m.vault.SaveHost(host); err != nil {
@@ -618,19 +630,23 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 	wait("focus on a static frame", func() bool {
 		return m.androidInputFocus() == image.Rect(1, 0, 2, 2)
 	})
-	generation := m.status.Generation
-	frame()
-	button, _ := m.root.FindByID("display:7")
-	bounds, visible := button.Bounds()
-	if !visible || bounds.Width <= 0 {
-		t.Fatal("relayed app tab has no layout bounds")
+	clickDisplay := func(id int) {
+		t.Helper()
+		frame()
+		button, _ := m.root.FindByID("display:" + strconv.Itoa(id))
+		bounds, visible := button.Bounds()
+		if !visible || bounds.Width <= 0 {
+			t.Fatalf("relayed app tab %d has no layout bounds", id)
+		}
+		generation := m.status.Generation
+		x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
+		state.PressMouse(input.MouseLeft, x, y)
+		frame()
+		state.ReleaseMouse(input.MouseLeft, x, y)
+		frame()
+		waitDisplay(id, generation)
 	}
-	x, y := float64(bounds.X+bounds.Width/2), float64(bounds.Y+bounds.Height/2)
-	state.PressMouse(input.MouseLeft, x, y)
-	frame()
-	state.ReleaseMouse(input.MouseLeft, x, y)
-	frame()
-	waitDisplay(7, generation)
+	clickDisplay(7)
 	if !m.androidInputFocus().Empty() {
 		t.Fatal("relayed focus survived a display switch")
 	}
@@ -649,13 +665,18 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 			t.Fatal("recents did not reach the device")
 		}
 	}
-	generation = m.status.Generation
+	generation := m.status.Generation
 	m.click(c, "tab:relay/phone")
 	waitDisplay(0, generation)
 	generation = m.status.Generation
 	m.client.MouseButton(0, true, 1, 1)
 	m.client.MouseButton(0, false, 1, 1)
 	waitDisplay(15, generation)
+	if label, _ := attribute(c, "display:7", "aria-label"); label != "Other" {
+		t.Fatal("opening a second display lost the inactive app tab")
+	}
+	clickDisplay(7)
+	clickDisplay(15)
 	generation = m.status.Generation
 	m.click(c, "close-app:15:81:example.app")
 	waitDisplay(0, generation)
@@ -739,6 +760,9 @@ func TestAndroidFollowsNewAppWithLauncherFocus(t *testing.T) {
 	scan(0, home)
 	scan(0, home, app) // MuMu preallocates an empty display.
 	app.App = "example.app"
+	app.Inactive = true
+	scan(0, home, app) // The tab is selectable before the display is active.
+	app.Inactive = false
 	scan(15, home, app)
 	home.Focused = false // One scan has no global focus information.
 	scan(15, home, app)

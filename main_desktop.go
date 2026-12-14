@@ -35,7 +35,6 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 		pending = append(pending, w)
 	}}
 	polls := make(map[*platform.DesktopWindow]func())
-	var launcherContext *window.Context
 	add := func(w *platform.DesktopWindow) error {
 		windowPlan := plan
 		if w.IsSession() {
@@ -53,10 +52,7 @@ func runProject(plan project.ProjectPlan, source fs.FS) error {
 		if err != nil {
 			return err
 		}
-		if w == launcher {
-			launcherContext = app.Context
-		}
-		poll, release, err := observeWindow(app, launcherContext, w)
+		poll, release, err := observeWindow(app, w)
 		if err != nil {
 			app.Destroy()
 			return err

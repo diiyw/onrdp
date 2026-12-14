@@ -15,11 +15,10 @@ import (
 	"unsafe"
 
 	"github.com/onix-engine/onix"
-	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
 
-func observeWindow(app *onix.App, _ *window.Context, w *platform.DesktopWindow) (poll, release func(), err error) {
+func observeWindow(app *onix.App, w *platform.DesktopWindow) (poll, release func(), err error) {
 	hwnd := (C.HWND)(unsafe.Pointer(app.Context.NativeHandle()))
 	w.Activate = func() { C.activateWindow(hwnd) }
 	if w.SetFrameVisible == nil {
