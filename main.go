@@ -31,7 +31,7 @@ func start() error {
 }
 
 // Mount the UI and its input handlers on the application window.
-func newProjectWindow(plan project.ProjectPlan, source fs.FS, window *platform.DesktopWindow) (*onix.App, error) {
+func newProjectWindow(plan project.CompiledProject, source fs.FS, window *platform.DesktopWindow) (*onix.App, error) {
 	app := onix.NewApp()
 	app.SetRenderMode(onix.RenderOnDemand)
 	registry, err := OnixRegistry()

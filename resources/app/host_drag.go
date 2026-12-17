@@ -77,9 +77,7 @@ func (m *Mod) hostDragPointer(c *module.Context, event module.Input) bool {
 				changed, err := m.vault.MoveHostToGroup(id, group)
 				m.toast(err)
 				if changed {
-					m.selectLibraryHost(id)
-					delete(m.collapsedGroups, group)
-					delete(m.collapsedSearchGroups, group)
+					m.revealLibraryHost(id, group)
 					m.listDirty = true
 				}
 			}

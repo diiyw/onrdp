@@ -64,6 +64,27 @@ The terminal opens in a tab. Use the mouse wheel, trackpad, or `Shift+Page Up` a
 
 With clipboard sharing enabled, use `Ctrl+Shift+V`, `⌘V` on macOS, or **Paste** in the terminal context menu. Terminal applications that enable Kitty paste events can receive either plain text or a PNG image. [Kitty paste events](https://sw.kovidgoyal.net/kitty/clipboard/#allowing-terminal-applications-to-respond-to-paste-events)
 
+### Manage remote files
+
+Once connected, click the folder icon in the toolbar to open **Remote files**.
+
+- **SSH** uses SFTP over your existing connection, including when you use a jump host. The destination server must have SFTP enabled.
+- **Android** uses the mirrored device’s ADB connection and opens `/sdcard` by default. Access depends on the permissions the device grants to ADB.
+- **RustDesk** opens a separate file transfer session the first time you open the panel. The peer must allow file transfer and may prompt for approval again. You can rename items within a folder. Moving items between folders is unavailable.
+
+The folder button is hidden in RDP, VNC and sessions opened through the OnRDP relay.
+
+Type an absolute or relative path in the path bar. Click a matching folder or select it with ↑ or ↓ and press `Enter`. You can also press `Enter` to open the path you typed, press `Esc` to cancel, or double-click a folder in the list.
+
+Right-click an item to download a file, open a folder or rename it. Choose **Rename** to edit the name in place. Press `Enter` to save or `Esc` to cancel. Right-click any item or empty space in the list to **Upload file** or create a **New folder** in the current directory. Transfers stop if the destination name is taken.
+
+Click **Select multiple** to check items across pages. **Select all** includes every item in the current directory. You can also hold `Ctrl` (`⌘` on macOS) to toggle individual items or `Shift` to select a range. Use the icons at the top of the panel or right-click the selection.
+
+- **Move** accepts an absolute or relative path to an existing folder on the same server. If any destination name is taken, the entire batch stops before moving anything.
+- **Delete** asks once before permanently removing the selection, including all folder contents. Deleting a symbolic link leaves its target intact.
+
+Stopping an operation leaves completed changes in place.
+
 ### Connect with VNC
 
 1. In the **VNC** form, enter the server IP address or domain name and the TCP port (default `5900`).

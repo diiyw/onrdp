@@ -31,7 +31,7 @@ type Terminal struct {
 	Input  <-chan []byte
 	Resize <-chan image.Point
 	Output io.Writer
-	Ready  func(CommandRunner)
+	Ready  func(CommandRunner, FileRunner)
 }
 
 // The SSH library copies stdout and stderr concurrently, even for a PTY.
@@ -159,7 +159,7 @@ func Run(ctx context.Context, h Config, verify ssh.HostKeyCallback, term Termina
 		return err
 	}
 	conn.SetDeadline(time.Time{})
-	term.Ready(newCommandRunner(client))
+	term.Ready(newCommandRunner(client), newFileRunner(client))
 	writerCtx, stopWriter := context.WithCancel(ctx)
 	written := make(chan error, 1)
 	go func() {

@@ -71,6 +71,14 @@ func (d *dartObject) boolean() bool {
 }
 
 type core struct {
+	readDir         func(int64, *wireBytes, *wireBytes, bool)
+	mkdir           func(int64, *wireBytes, int32, *wireBytes, bool)
+	rename          func(int64, *wireBytes, int32, *wireBytes, *wireBytes, bool)
+	removeFile      func(int64, *wireBytes, int32, *wireBytes, int32, bool)
+	removeEmptyDirs func(int64, *wireBytes, int32, *wireBytes, bool)
+	transfer        func(int64, *wireBytes, int32, *wireBytes, *wireBytes, int32, bool, bool, bool)
+	cancelJob       func(int64, *wireBytes, int32)
+
 	alloc            func(int32) *wireBytes
 	free             func(*dartObject)
 	post             func(uintptr)
@@ -187,7 +195,14 @@ func loadCore() (*core, error) {
 	}
 	c := &core{}
 	for name, target := range map[string]any{
-		"new_uint_8_list_0": &c.alloc, "free_WireSyncReturn": &c.free,
+		"wire_session_read_remote_dir":       &c.readDir,
+		"wire_session_create_dir":            &c.mkdir,
+		"wire_session_rename_file":           &c.rename,
+		"wire_session_remove_file":           &c.removeFile,
+		"wire_session_remove_all_empty_dirs": &c.removeEmptyDirs,
+		"wire_session_send_files":            &c.transfer,
+		"wire_session_cancel_job":            &c.cancelJob,
+		"new_uint_8_list_0":                  &c.alloc, "free_WireSyncReturn": &c.free,
 		"store_dart_post_cobject": &c.post, "wire_main_get_version": &c.version,
 		"wire_main_init": &c.init, "wire_main_set_local_option": &c.option,
 		"wire_session_add_sync": &c.add, "wire_session_start": &c.start,

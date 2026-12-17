@@ -20,6 +20,7 @@ import (
 	"onrdp/internal/i18n"
 	"onrdp/internal/platform"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/remotefs"
 	"onrdp/internal/rustdesk"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
@@ -27,6 +28,7 @@ import (
 )
 
 type connectionTab struct {
+	files              *fileSession
 	jumpPrompt         *jumpKeyPrompt
 	detached           *fullscreenSession
 	target             renderTarget
@@ -84,7 +86,7 @@ type Mod struct {
 	remoteX               int
 	remoteY               int
 	elapsed               float32
-	collapsedGroups       map[string]bool
+	expandedGroups        map[string]bool
 	collapsedSearchGroups map[string]bool
 	pressed               [3]bool
 	heldKeys              []rdpclient.Key
@@ -97,10 +99,14 @@ type Mod struct {
 	android               androidPicker
 	sshHostKeyDir         string
 	sshCopyMenu           bool
+	remoteFileMenu        bool
 	sshCredentialPicker   string
 	sshAuthenticatorDraft *authenticator.Token
 	sshAuthenticatorReuse sshAuthenticatorSource
 	sshAuthDialog         *sshAuthDialog
+	fileDialog            *remoteFileEdit
+	fileRename            *remoteFileEdit
+	fileRows              remoteFileRows
 	updates               appUpdate
 	sshOTPPromptsDraft    string
 	sshScrollbackDraft    string
@@ -149,6 +155,7 @@ func (m *Mod) Install(c *module.Context) error {
 	session := pendingFullscreen[m.window]
 	delete(pendingFullscreen, m.window)
 	m.nodes = make(map[string]module.HTMLNode)
+	m.expandedGroups = make(map[string]bool)
 
 	if m.host != nil {
 		m.hide("rdp-fullscreen", m.host.ToggleFullscreen == nil)
@@ -288,6 +295,11 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	}
 	host := c.Host()
 	if m.page == "rdp" {
+		if m.remoteFileMenu {
+			if state, ok := c.Content().Resource[*input.State](); ok && state.KeyPressed(input.KeyEscape) {
+				m.closeRemoteFileMenu()
+			}
+		}
 		if m.reconnectRequested && m.confirm == "" {
 			m.reconnectRequested = false
 			m.retryConnection()
@@ -307,13 +319,23 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			m.syncResolution()
 		}
 		m.updateSessionFrame(c)
+		if m.status.State == rdpclient.StateClosed && m.mirror == nil {
+			m.closeFiles()
+		}
+		if m.drainFiles() {
+			m.dirty = true
+		}
 	}
 	m.syncJumpPrompt()
 	m.syncSSHAuthDialog(c)
+	m.syncRemoteFileDialog(c)
+	m.syncRemoteFileRename(c)
+	m.syncFilePath(c)
 	for _, tab := range m.tabs {
 		if tab == m.connectionTab || tab.detached != nil {
 			continue
 		}
+		tab.drainFiles()
 		if tab.mirror != nil && tab.mirror.starting {
 			tab.startPendingMirror(m.vault.Settings().Clipboard, tab.target.wake)
 		}
@@ -528,6 +550,9 @@ func (m *Mod) connect(h store.Host) {
 	cfg.Dial = m.localJumpDialer(h)
 	m.sessionQuality = cfg.Quality
 	m.client.Connect(cfg)
+	if provider, ok := m.client.(interface{ Files() remotefs.FileRunner }); ok {
+		m.openFiles(provider.Files())
+	}
 	m.showConnecting(cfg.Width, cfg.Height)
 }
 
@@ -621,7 +646,7 @@ func (m *Mod) edit(c *module.Context, id string) {
 	if m.relayBrowser.visible {
 		m.showRelayHosts(c, false)
 	}
-	h := store.Host{ID: store.NewID(), Port: 3389, Width: 1600, Height: 900, Clipboard: true}
+	h := store.Host{Port: 3389, Width: 1600, Height: 900, Clipboard: true}
 	if id != "" {
 		var ok bool
 		h, ok = m.findHost(id)
@@ -631,9 +656,28 @@ func (m *Mod) edit(c *module.Context, id string) {
 	} else if selected, ok := m.findHost(m.libraryHost); ok {
 		h.Group = selected.Group
 	}
+	m.openHostEditor(c, h, false)
+}
+
+func (m *Mod) openHostEditor(c *module.Context, h store.Host, duplicate bool) {
 	m.clearSSHAuthenticatorDraft(c)
+	existing := h.ID != ""
+	title := "添加主机"
+	if duplicate {
+		title = "复制主机"
+		if h.SSHAuthenticator != "" {
+			m.sshAuthenticatorReuse = sshAuthenticatorSource{ref: h.SSHAuthenticator, label: sshHostLabel(h)}
+			h.SSHAuthenticator = ""
+		}
+		h.Name = m.tr("%s - 副本", h.Name)
+	} else if existing {
+		title = "编辑主机"
+	}
+	if !existing || duplicate {
+		h.ID = store.NewID()
+	}
 	m.draft = h
-	m.hide("host-protocol", id != "")
+	m.hide("host-protocol", existing)
 	m.hide("protocol-rustdesk", m.window == nil || !rustDeskSupported)
 	m.hide("protocol-android", m.window == nil)
 	m.hide("protocol-ssh", m.window == nil)
@@ -686,11 +730,8 @@ func (m *Mod) edit(c *module.Context, id string) {
 		m.node("field-"+name).SetAttribute("value", value)
 		m.pendingHostFields[name] = struct{}{}
 	}
-	m.text("edit-title", m.tr("添加主机"))
-	if id != "" {
-		m.text("edit-title", m.tr("编辑主机"))
-	}
-	m.hide("edit-delete", id == "")
+	m.text("edit-title", m.tr(title))
+	m.hide("edit-delete", !existing || duplicate)
 	m.toggle("field-clipboard", h.Clipboard)
 	m.toggle("field-console", h.ConsoleMode)
 	m.toggle("rustdesk-force-relay", h.RustDeskNetwork.ForceRelay)
@@ -922,9 +963,7 @@ func (m *Mod) save(c *module.Context) {
 		m.toast(err)
 		return
 	}
-	m.selectLibraryHost(h.ID)
-	delete(m.collapsedGroups, h.Group)
-	delete(m.collapsedSearchGroups, h.Group)
+	m.revealLibraryHost(h.ID, h.Group)
 	m.clearSecrets(c)
 	m.listDirty = true
 	m.route("hosts")
@@ -1090,6 +1129,7 @@ func (m *Mod) saveSSHScrollback(c *module.Context) {
 }
 
 func (m *Mod) renderSession() {
+	m.renderToolbar()
 	h, ok := m.sessionHost()
 	if !ok {
 		return
@@ -1110,7 +1150,6 @@ func (m *Mod) renderSession() {
 		fullscreenLabel = "窗口模式"
 	}
 	m.toolbarLabel("rdp-fullscreen", fullscreenLabel)
-	m.renderToolbar()
 	status := m.status
 	statusText := m.statusText(status)
 	if status.State == rdpclient.StateConnected && m.mirror != nil && m.mirror.exitError != nil {
@@ -1203,7 +1242,7 @@ func (m *Mod) launcherKeys(c *module.Context) {
 
 func (m *Mod) bindDesktopInput() {
 	m.window.Keyboard.Ready = func() bool {
-		return m.page == "rdp" && m.confirm == "" && m.picker == nil && m.nativeInput() &&
+		return m.page == "rdp" && m.confirm == "" && m.picker == nil && !m.editingRemoteFile() && !m.remoteFileMenu && m.nativeInput() &&
 			m.client.Status().State == rdpclient.StateConnected
 	}
 	m.window.Keyboard.OverFrame = func(x, y float32) bool {
@@ -1237,7 +1276,7 @@ func (m *Mod) focusSessionInput(c *module.Context) error {
 		}
 		return nil
 	}
-	if m.confirm != "" || m.picker != nil {
+	if m.confirm != "" || m.picker != nil || m.editingRemoteFile() {
 		return nil
 	}
 	if !native && !content.Has[ui.StyleOverride[ui.TextFieldStyle]](control) {
@@ -1296,7 +1335,10 @@ func (m *Mod) desktopInputActive() bool {
 
 func (m *Mod) releaseDesktopInput() {
 	m.androidComposing = false
+	m.closeFilePath()
+	m.finishRemoteFileRename(false)
 	m.closeSSHCopyMenu()
+	m.closeRemoteFileMenu()
 	if m.ssh != nil {
 		m.ssh.selection.dragging = false
 		m.ssh.keyPresses = m.ssh.keyPresses[:0]
@@ -1333,7 +1375,7 @@ func (m *Mod) remoteKeys(state *input.State) bool {
 	if m.page != "rdp" || (m.client == nil && m.mirror == nil) {
 		return false
 	}
-	if m.confirm != "" || m.picker != nil {
+	if m.confirm != "" || m.picker != nil || m.editingRemoteFile() || m.remoteFileMenu {
 		return true
 	}
 	stateNow := m.status.State
@@ -1428,18 +1470,39 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 	}
 	switch event.HTMLKind {
 	case htmlui.EventFocus:
+		if event.HTMLID == "sftp-path" {
+			m.beginFilePath()
+		}
 		if event.HTMLID == "search" && m.page == "rdp" && m.confirm == "" {
 			m.route("hosts")
 		}
 		return nil
 	case htmlui.EventInput:
-		if m.confirm == "ssh-auth" {
+		if event.HTMLID == "sftp-path" {
+			m.inputFilePath(event.Value)
+		} else if m.fileRename != nil && event.HTMLID == "sftp-rename-name-input" {
+			m.fileRename.value = event.Value
+		} else if m.fileDialog != nil && event.HTMLID == "confirm-file-name" {
+			m.fileDialog.value = event.Value
+		} else if m.confirm == "ssh-auth" {
 			m.sshAuthInput(event.HTMLID, event.Value)
 		} else {
 			m.input(event.HTMLID, event.Value)
 		}
 		return nil
 	case htmlui.EventSubmit:
+		if event.HTMLID == "sftp-path" {
+			m.submitFilePath(event.Value)
+			return nil
+		}
+		if event.HTMLID == "sftp-rename-name-input" {
+			m.finishRemoteFileRename(true)
+			return nil
+		}
+		if m.fileDialog != nil && event.HTMLID == "confirm-file-name" {
+			m.finishRemoteFileDialog(true)
+			return nil
+		}
 		if event.HTMLID == "group-name-input" && m.confirm == "" {
 			m.saveGroup(c)
 			return nil
@@ -1524,6 +1587,9 @@ func (m *Mod) OnMessage(c *module.Context, message module.Message) error {
 			return nil
 		}
 		if m.page == "rdp" {
+			if m.files != nil && m.remoteFilePointer(c, event.Event) {
+				return nil
+			}
 			m.pointer(event)
 		}
 		if m.confirm != "" || event.Event.Kind != scene.InputEventTap || !m.activateRow(c, event, time.Now()) {
@@ -1748,6 +1814,26 @@ func (m *Mod) remotePoint(x, y float32) (int, int, bool) {
 func (m *Mod) resetInput(c *module.Context) { m.value(c, "rdp-input", "") }
 
 func (m *Mod) click(c *module.Context, id string) {
+	m.closeRemoteFileMenu()
+	if id == "sftp-path" {
+		m.beginFilePath()
+		return
+	}
+	if index, ok := strings.CutPrefix(id, "sftp-match:"); ok {
+		m.chooseFilePath(index)
+		return
+	}
+	m.closeFilePath()
+	if m.fileRename != nil {
+		switch id {
+		case "sftp-rename-name-input":
+			return
+		case "sftp-rename-save", "sftp-rename-cancel":
+			m.finishRemoteFileRename(id == "sftp-rename-save")
+			return
+		}
+		m.finishRemoteFileRename(false)
+	}
 	if id == "host-group-choose" {
 		m.toggleHostGroupPicker(c)
 		return
@@ -1792,6 +1878,10 @@ func (m *Mod) click(c *module.Context, id string) {
 		return
 	}
 	m.closeHostPicker()
+	if strings.HasPrefix(id, "sftp-") {
+		m.clickRemoteFile(c, id)
+		return
+	}
 	if m.page == "edit" && (strings.HasPrefix(id, "nav-") || strings.HasPrefix(id, "tab:")) {
 		m.clearSecrets(c)
 	}
@@ -1891,6 +1981,12 @@ func (m *Mod) click(c *module.Context, id string) {
 		}
 	case "detail-edit":
 		m.edit(c, m.libraryHost)
+	case "detail-copy":
+		if m.page == "hosts" && !m.relayBrowser.visible {
+			if h, ok := m.findHost(m.libraryHost); ok {
+				m.openHostEditor(c, h, true)
+			}
+		}
 	case "detail-delete":
 		if m.page == "hosts" && !m.relayBrowser.visible {
 			m.requestHostDelete(m.libraryHost)
@@ -2033,6 +2129,10 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "rdp-reconnect", "rdp-overlay-retry":
 		m.retryConnection()
 	case "confirm-cancel":
+		if m.fileDialog != nil {
+			m.finishRemoteFileDialog(false)
+			return
+		}
 		if m.confirm == "jump-trust" {
 			m.answerJumpPrompt(false)
 		}
@@ -2047,7 +2147,9 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.hide("confirm-modal", true)
 		m.confirm = ""
 	case "confirm-ok":
-		if m.confirm == "ssh-auth" {
+		if m.fileDialog != nil {
+			m.finishRemoteFileDialog(true)
+		} else if m.confirm == "ssh-auth" {
 			m.finishSSHAuth(c, true)
 		} else {
 			m.confirmed(c)

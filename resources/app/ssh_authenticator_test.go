@@ -179,6 +179,40 @@ func TestChooseSavedSSHCredentials(t *testing.T) {
 	}
 }
 
+func TestCopySSHHostWithAuthenticator(t *testing.T) {
+	keyring.MockInit()
+	c, m := mountFixture(t)
+	source := store.Host{
+		ID: "ssh", Name: "Build", Protocol: store.SSH, Address: "build.example", Port: 2222,
+		User: "builder", SSHAutoFill: true, SSHAutoSubmit: true,
+	}
+	token, err := authenticator.Parse(transferLink(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clear(token.Secret)
+	if err := m.vault.SaveHostWithSSHAuthenticator(source, &token); err != nil {
+		t.Fatal(err)
+	}
+	source, _ = m.findHost(source.ID)
+	m.renderLists()
+	m.click(c, "detail-copy")
+	id := m.draft.ID
+	m.click(c, "edit-save")
+	saved, ok := m.findHost(id)
+	if !ok || saved.SSHAuthenticator == "" || saved.SSHAuthenticator == source.SSHAuthenticator || !saved.SSHAutoFill || !saved.SSHAutoSubmit {
+		t.Fatal("copy should retain SSH options and store an independent authenticator")
+	}
+	if err := m.vault.DeleteHost(id); err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.LoadSSHAuthenticator(source.SSHAuthenticator)
+	if err != nil || !bytes.Equal(original.Secret, token.Secret) {
+		t.Fatal("deleting a copy should leave the original authenticator intact")
+	}
+	clear(original.Secret)
+}
+
 func TestSSHCustomOTPPrompts(t *testing.T) {
 	keyring.MockInit()
 	c, m, runtime, world := mountRuntimeWorldSize(t, 1024, 700)

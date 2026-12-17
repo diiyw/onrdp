@@ -73,8 +73,9 @@ def build():
     scrcpy_target = {"amd64": "win64", "arm64": "winarm64"}.get(arch)
     if scrcpy_target is None or host not in ("windows", "linux"):
         raise RuntimeError("Windows packages require a Windows or Linux amd64/arm64 build host")
+    onix_version = output("go", "list", "-m", "-f", "{{.Version}}", "github.com/onix-engine/onix")
     subprocess.run([
-        "go", "run", "github.com/onix-engine/onix/editor/cmd/onix@v0.6.0",
+        "go", "run", f"github.com/onix-engine/onix/editor/cmd/onix@{onix_version}",
         "build", "-platform", "windows", "-mode", "release", "-package", "portable", str(ROOT),
     ], cwd=ROOT, check=True)
     dist = ROOT / "dist/windows"
@@ -88,6 +89,7 @@ def build():
         with ZipFile(intermediate) as files:
             files.extractall(stage)
         app = stage / "onrdp"
+        subprocess.run(["go", "run", "./scripts/check-resources.go", app / "resources"], cwd=ROOT, check=True)
         subprocess.run([sys.executable, ROOT / "scripts/bundle-rustdesk.py", f"windows-{arch}", app], check=True)
         subprocess.run([sys.executable, ROOT / "scripts/bundle-scrcpy.py", scrcpy_target, app], check=True)
         bundle_runtime(app, arch, host)

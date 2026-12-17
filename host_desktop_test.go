@@ -13,7 +13,6 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/project"
-	"github.com/onix-engine/onix/render"
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
 	"github.com/onix-engine/onix/window"
@@ -132,6 +131,9 @@ func desktopButtonFixture(t *testing.T) (*onix.App, *[]scene.InputEvent) {
 		t.Fatal(err)
 	}
 	app := onix.NewApp()
+	if err := OnixInstallSystems(app); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := app.LoadModules[OnixContentProfile](plan, registry, module.Options{Source: source}); err != nil {
 		t.Fatal(err)
 	}
@@ -180,9 +182,8 @@ func TestDesktopButtonsKeepLogicalCoordinates(t *testing.T) {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	previous := render.ActiveDevice()
 	surface := window.NewContext(1920, 1080, "OnRDP input regression", window.DefaultOptions())
-	defer func() { surface.Destroy(); previous.Activate() }()
+	defer surface.Destroy()
 	app, events := desktopButtonFixture(t)
 	app.Context = surface
 	surface.SetViewportMode(window.ViewportModeExpand)

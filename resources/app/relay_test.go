@@ -238,15 +238,22 @@ func testRelayOpensRemoteHostFromLibrary(t *testing.T, useJump bool) {
 	}
 	wait(func() bool { return client.page == "hosts" && client.relayBrowser.visible }, "open relay catalog")
 	frame()
-	_, editHidden := attribute(clientContext, "detail-edit", "hidden")
-	_, deleteHidden := attribute(clientContext, "detail-delete", "hidden")
-	_, addHidden := attribute(clientContext, "sidebar-add", "hidden")
-	if host := client.findRelayHost("relay/vnc"); host == nil || !editHidden || !deleteHidden || !addHidden {
-		t.Fatalf("expected a read-only relay catalog, edit hidden: %v, delete hidden: %v, add hidden: %v", editHidden, deleteHidden, addHidden)
+	if client.findRelayHost("relay/vnc") == nil {
+		t.Fatal("missing relay host")
+	}
+	for _, id := range []string{"detail-edit", "detail-copy", "detail-delete", "sidebar-add"} {
+		if _, hidden := attribute(clientContext, id, "hidden"); !hidden {
+			t.Fatalf("%s should be hidden in the read-only relay catalog", id)
+		}
 	}
 	if _, ok := client.root.FindByID("connect:vnc"); ok {
 		t.Fatal("local host leaked into the relay list")
 	}
+	if _, ok := client.root.FindByID("connect:relay/vnc"); ok {
+		t.Fatal("relay group should start collapsed")
+	}
+	client.click(clientContext, "group:"+target.Group)
+	frame()
 	for i := 0; i < 2; i++ {
 		frame()
 		row, _ := client.root.FindByID("connect:relay/vnc")

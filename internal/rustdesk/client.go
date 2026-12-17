@@ -35,6 +35,8 @@ type Client struct {
 }
 
 type session struct {
+	files *fileChannel
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	signal chan struct{}
@@ -82,14 +84,20 @@ func New(wake func(), network Network, quality VideoQuality) *Client {
 	return &Client{wake: wake, network: network, quality: quality.Normalized()}
 }
 
-func (c *Client) Connect(config rdpclient.Config) {
-	ctx, cancel := context.WithCancel(context.Background())
+func newSession(parent context.Context) *session {
+	ctx, cancel := context.WithCancel(parent)
 	s := &session{ctx: ctx, cancel: cancel, signal: make(chan struct{}, 1)}
 	_, _ = rand.Read(s.id[:])
 	s.id[6] = s.id[6]&0x0f | 0x40
 	s.id[8] = s.id[8]&0x3f | 0x80
 	id := hex.EncodeToString(s.id[:])
 	s.uuid = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+	return s
+}
+
+func (c *Client) Connect(config rdpclient.Config) {
+	s := newSession(context.Background())
+	s.files = &fileChannel{parent: s.ctx, network: c.network, host: config.Host, password: config.Password}
 	c.mu.Lock()
 	if c.active != nil {
 		c.active.cancel()
@@ -102,6 +110,8 @@ func (c *Client) Connect(config rdpclient.Config) {
 	c.mu.Unlock()
 	go func() {
 		defer close(done)
+		defer s.files.close()
+		defer s.cancel()
 		if previous != nil {
 			<-previous
 		}
@@ -141,19 +151,10 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 		return i18n.NewError("此 RustDesk 主机已有打开的会话")
 	}
 	defer activePeers.Delete(peer)
-	// The preset password is passed directly to the in-process library.
-	result := core.add(core.bytes(s.id[:]), core.str(target), false, false, false, false, false,
-		core.str(""), c.network.ForceRelay, core.str(config.Password), false, nil, core.str(""))
-	message := "Could not create RustDesk session"
-	core.syncValue(result, func(o *dartObject) { message = o.text() })
-	if message != "" {
-		return fmt.Errorf("RustDesk: %s", message)
+	if err := s.add(core, target, config.Password, c.network.ForceRelay, false); err != nil {
+		return err
 	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = call(ctx, func(port int64) { core.close(port, core.bytes(s.id[:])) })
-	}()
+	defer s.closeCore(core)
 	for _, option := range []struct {
 		name  string
 		value bool
@@ -436,3 +437,21 @@ func (c *Client) Close() {
 func (c *Client) TakeClipboard() (string, bool) { return "", false }
 func (c *Client) SetClipboard(string)           {}
 func (c *Client) ResizeDesktop(int, int)        {}
+
+func (s *session) add(core *core, target, password string, forceRelay, files bool) error {
+	// The preset password is passed directly to the in-process library.
+	result := core.add(core.bytes(s.id[:]), core.str(target), files, false, false, false, false,
+		core.str(""), forceRelay, core.str(password), false, nil, core.str(""))
+	message := "Could not create RustDesk session"
+	core.syncValue(result, func(o *dartObject) { message = o.text() })
+	if message != "" {
+		return fmt.Errorf("RustDesk: %s", message)
+	}
+	return nil
+}
+
+func (s *session) closeCore(core *core) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = call(ctx, func(port int64) { core.close(port, core.bytes(s.id[:])) })
+}

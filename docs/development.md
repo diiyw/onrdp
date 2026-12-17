@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送 `main` 或更新拉取请求时构建桌面安装包。在 Actions 页面手动运行 `Build desktop installers` 并填写 `release_tag`（如 `v0.2.0`），所有平台构建成功后会发布到 GitHub Releases。留空时可手动构建并从工作流运行页面下载产物。
 
-需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.6.0，不依赖相邻的引擎目录。
+需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.16.0，不依赖相邻的引擎目录。
 
 ### macOS 开发环境
 
@@ -29,6 +29,19 @@ go run .
 ```
 
 从仓库根目录运行开发版。`ONRDP_DATA_DIR` 可覆盖数据目录，默认使用系统配置目录下的 `onrdp`。
+
+### Onix 发布配置
+
+三个桌面平台的打包工具都使用 `go.mod` 指定的 Onix 版本。升级后，在项目根目录用同一版本重新生成 `onix_generated.go`。
+
+```sh
+onix_version="$(go list -m -f '{{.Version}}' github.com/onix-engine/onix)"
+go run "github.com/onix-engine/onix/editor/cmd/onix@$onix_version" generate .
+```
+
+[`resources/packages.json`](../resources/packages.json) 启用静态场景和 HTML 功能分析，按需裁剪渲染代码。发布包只保留预编译的 `.onix-dom` 页面，开发时仍读取 `app.html`。弹窗和工具条会动态设置行内样式，SSH 终端依赖系统字体回退，因此保留运行时 CSS 解析和完整字形支持。
+
+运行时切换的额外图标在 `resources/app/mod.json` 中显式声明。打包脚本读取包内的模块和预编译页面，逐个解码引用的 SVG 图标，缺失或无法解码时停止打包。
 
 ### 使用带硬解的 FreeRDP
 
@@ -65,8 +78,6 @@ scripts/build-macos.sh
 ```
 
 输出为 `dist/macos/OnRDP.app` 和 `dist/macos/OnRDP-macos-arm64-FreeRDP.zip`（Intel Mac 为 `amd64`）。包内采用 ad-hoc 签名，Developer ID 签名及 Apple 公证仍需发行者的证书。
-
-工具条运行时切换所需的额外图标在 `resources/app/mod.json` 中显式声明。macOS 构建会读取打包后的资源并解码应用引用的 SVG 图标，缺失或无法解码时停止打包。
 
 使用 `scripts/build-macos.sh` 生成 `.app`。脚本通过 `editor.BuildProject` 生成从源码目录外启动所需的资源挂载入口，并检查非系统 dylib 是否随包提供。
 

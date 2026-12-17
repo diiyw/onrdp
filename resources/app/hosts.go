@@ -56,6 +56,7 @@ func (m *Mod) renderLists() {
 	relayed := m.relayBrowser.visible
 	m.hide("sidebar-add", relayed)
 	m.hide("detail-edit", relayed)
+	m.hide("detail-copy", relayed)
 	m.hide("detail-delete", relayed)
 	m.hide("empty-add", relayed || len(hosts) > 0)
 	m.hide("host-relay-source", !relayed || m.relayBrowser.connection == nil)
@@ -175,15 +176,11 @@ func (m *Mod) renderHostTree(groups map[string][]store.Host, selected store.Host
 	if m.groupEdit != nil && m.groupEdit.name == "" {
 		list.Append(m.groupEditorRow())
 	}
-	collapsed := m.collapsedGroups
-	if m.query != "" {
-		collapsed = m.collapsedSearchGroups
-	}
 	activeGroup := m.libraryGroup
 	if _, visible := groups[activeGroup]; !visible {
 		activeGroup = ""
 	}
-	if activeGroup == "" && collapsed[selected.Group] {
+	if activeGroup == "" && selected.Group != "" && !m.hostGroupExpanded(selected.Group) {
 		activeGroup = selected.Group
 	}
 	selectedHostID := selected.ID
@@ -195,7 +192,7 @@ func (m *Mod) renderHostTree(groups map[string][]store.Host, selected store.Host
 			continue
 		}
 		hosts := groups[name]
-		expanded := !collapsed[name]
+		expanded := m.hostGroupExpanded(name)
 		branch := m.node("group-template").Clone()
 		branch.SetAttribute("id", "group-branch:"+name)
 		header, _ := branch.FindByID("group-header")
@@ -261,19 +258,34 @@ func (m *Mod) selectLibraryHost(id string) {
 	m.libraryGroup = ""
 }
 
+func (m *Mod) revealLibraryHost(id, group string) {
+	m.selectLibraryHost(id)
+	if group != "" {
+		m.expandedGroups[group] = true
+		delete(m.collapsedSearchGroups, group)
+	}
+}
+
+func (m *Mod) hostGroupExpanded(name string) bool {
+	if m.query != "" {
+		return !m.collapsedSearchGroups[name]
+	}
+	return m.expandedGroups[name]
+}
+
 func (m *Mod) toggleHostGroup(name string) {
 	m.libraryGroup = name
-	collapsed := &m.collapsedGroups
+	overrides := m.expandedGroups
 	if m.query != "" {
-		collapsed = &m.collapsedSearchGroups
+		if m.collapsedSearchGroups == nil {
+			m.collapsedSearchGroups = make(map[string]bool)
+		}
+		overrides = m.collapsedSearchGroups
 	}
-	if *collapsed == nil {
-		*collapsed = make(map[string]bool)
-	}
-	if (*collapsed)[name] {
-		delete(*collapsed, name)
+	if overrides[name] {
+		delete(overrides, name)
 	} else {
-		(*collapsed)[name] = true
+		overrides[name] = true
 	}
 	m.listDirty = true
 	m.dirty = true

@@ -40,6 +40,7 @@ var toolbarLabels = []struct{ id, key string }{
 	{"rdp-info-toggle", "连接信息"},
 	{"rdp-fullscreen", "全屏"},
 	{"rdp-reconnect", "重连"},
+	{"sftp-toggle", "远程文件"},
 	{"rdp-keys-toggle", "远程快捷键"},
 	{"key-cad", "Ctrl+Alt+Del"},
 	{"key-alt-tab", "Alt+Tab"},
@@ -48,6 +49,17 @@ var toolbarLabels = []struct{ id, key string }{
 	{"key-tab", "Tab"},
 	{"key-enter", "Enter"},
 	{"key-backspace", "退格"},
+	{"sftp-move-selected", "移动"},
+	{"sftp-delete-selected", "删除"},
+	{"sftp-all", "全选"},
+	{"sftp-multi", "多选"},
+	{"sftp-home", "主目录"},
+	{"sftp-refresh", "刷新"},
+	{"sftp-close", "关闭文件面板"},
+	{"sftp-up", "上一级"},
+	{"sftp-cancel", "取消"},
+	{"sftp-prev", "上一页"},
+	{"sftp-next", "下一页"},
 }
 
 func (m *Mod) toolbarLabel(id, key string) {
@@ -88,6 +100,9 @@ func (m *Mod) renderToolbar() {
 		if m.client != nil || m.mirror != nil {
 			count++
 		}
+		if m.hasRemoteFiles() {
+			count++
+		}
 	}
 	m.floatingToolbar.width = count*28 + (count-1)*2
 	m.hide("rdp-drag", !session)
@@ -96,6 +111,7 @@ func (m *Mod) renderToolbar() {
 	m.node("rdp-toolbar-toggle").SetAttribute("aria-expanded", strconv.FormatBool(!m.toolbar.collapsed))
 	setThemedIcon(m.node("rdp-toolbar-toggle"), "rdp-toolbar-toggle-icon", icon)
 	m.hide("rdp-tools", m.toolbar.collapsed)
+	m.renderRemoteFiles()
 	m.hide("android-tabs", m.androidTabs() == nil || m.floatingToolbar.displayTabs == 0)
 	android := m.isAndroid()
 	showKeys := !m.toolbar.collapsed && m.toolbar.keys && m.ssh == nil
@@ -167,7 +183,7 @@ func (m *Mod) overLocalUI(x, y float32) bool {
 	if m.confirm != "" || m.picker != nil || m.floatingToolbar.dragging {
 		return true
 	}
-	for _, id := range []string{"titlebar", "rdp-toolbar", "tool-panels", "sidebar", "sidebar-toggle"} {
+	for _, id := range []string{"titlebar", "rdp-toolbar", "tool-panels", "sidebar", "sidebar-toggle", "sftp-panel"} {
 		if r, ok := m.node(id).Bounds(); ok && containsPoint(r, x, y) {
 			return true
 		}

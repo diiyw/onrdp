@@ -104,7 +104,7 @@ func serveRelaySSH(parent context.Context, conn *relay.Conn, h store.Host, keyDi
 	err := sshclient.Run(ctx, cfg, verify, sshclient.Terminal{
 		Size: image.Pt(80, 24), Input: inputs, Resize: resize,
 		Output: relayTerminalOutput{conn, cancel},
-		Ready: func(sshclient.CommandRunner) {
+		Ready: func(sshclient.CommandRunner, sshclient.FileRunner) {
 			if err := conn.Send(relay.Update{State: "connected"}); err != nil {
 				cancel()
 			}

@@ -7,10 +7,10 @@ require (
 	github.com/charmbracelet/x/ansi v0.11.7
 	github.com/charmbracelet/x/vt v0.1.0
 	github.com/ebitengine/purego v0.11.2
-	github.com/go-gl/mathgl v1.2.0
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/onix-engine/onix v0.6.0
+	github.com/onix-engine/onix v0.16.0
+	github.com/pkg/sftp v1.13.13
 	github.com/quic-go/quic-go v0.66.0
 	github.com/rivo/uniseg v0.4.7
 	github.com/zalando/go-keyring v0.2.8
@@ -32,6 +32,7 @@ require (
 	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
+	github.com/kr/fs v0.1.0 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.0 // indirect
 	github.com/mattn/go-runewidth v0.0.23 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect

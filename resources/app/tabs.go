@@ -91,6 +91,9 @@ func (m *Mod) openHost(id string) {
 }
 
 func (m *Mod) startConnection(h store.Host) {
+	if m.ssh == nil {
+		m.closeFiles()
+	}
 	if h.Protocol == store.Android {
 		m.startAndroid(h)
 		return
@@ -193,6 +196,9 @@ func (tab *connectionTab) hideFrame() {
 }
 
 func (tab *connectionTab) close() {
+	if tab.files != nil {
+		tab.files.stop()
+	}
 	if tab.client != nil {
 		tab.client.Close()
 	}
@@ -202,6 +208,7 @@ func (tab *connectionTab) close() {
 	if tab.ssh != nil {
 		tab.ssh.close()
 	}
+	tab.closeFiles()
 	if tab.frame != nil {
 		tab.frame.Dispose()
 	}

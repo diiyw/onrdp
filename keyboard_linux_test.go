@@ -10,7 +10,6 @@ import (
 
 	"github.com/ebitengine/purego"
 	"github.com/onix-engine/onix/input"
-	"github.com/onix-engine/onix/render"
 	"github.com/onix-engine/onix/window"
 	"onrdp/internal/platform"
 )
@@ -23,8 +22,6 @@ func TestX11SessionKeyboardCapture(t *testing.T) {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	previous := render.ActiveDevice()
-	defer previous.Activate()
 	session := window.NewContext(320, 200, "session", window.DefaultOptions())
 	defer session.Destroy()
 	focused, pointer, grab := nativeKeyboard(session)

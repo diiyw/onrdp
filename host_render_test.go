@@ -6,9 +6,9 @@ import (
 	"image"
 	"testing"
 
-	"github.com/go-gl/mathgl/mgl32"
 	"github.com/onix-engine/onix"
 	"github.com/onix-engine/onix/graphics"
+	"github.com/onix-engine/onix/mgl32"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/render"
 	"github.com/onix-engine/onix/scene"
@@ -64,7 +64,6 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			driver := &desktopRenderDriver{viewport: render.Rect{Width: 2048, Height: 1400}}
-			previous := render.ActiveDevice()
 			device, err := render.NewDevice(driver)
 			if err != nil {
 				t.Fatal(err)
@@ -72,7 +71,7 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 			device.Activate()
 			canvas := graphics.NewCanvas2D(device, 1024, 700)
 			canvas.SetRasterScale(2)
-			defer func() { device.Destroy(); previous.Activate() }()
+			defer device.Destroy()
 
 			app := onix.NewApp()
 			app.Context = &window.Context{Device: device, Width: 2048, Height: 1400}
@@ -85,8 +84,12 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 			scene.RegisterCameraRenderer2D(world)
 			state := scene.RenderWorldFor(world)
 			defer state.Dispose()
-			state.Cameras = []scene.ExtractedCamera{{Entity: 1, Camera: scene.Camera{Clear: true, ClearColor: graphics.Black}, Pipeline: scene.CameraPipeline2D}}
-			texture := graphics.CreateTextureBySharedImage(image.NewRGBA(image.Rect(0, 0, 2048, 1400)), false, graphics.ResourceUsageDefault)
+			camera := scene.SpawnCamera2D(world)
+			world.GetMut[scene.Camera](camera).ClearColor = graphics.Black
+			if err := scene.ExtractCamerasSystem("").Run(world); err != nil {
+				t.Fatal(err)
+			}
+			texture := graphics.TextureFromSharedImage(image.NewRGBA(image.Rect(0, 0, 2048, 1400)), graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
 			defer texture.Dispose()
 			spawn := world.NewSpawner5[scene.Sprite2D, scene.UIGlobalTransform, scene.Visibility, scene.Anchor, scene.UIStackIndex]()
 			sprite := scene.NewSprite2D()
@@ -98,7 +101,9 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 			var direct [3]bool
 			for i := range direct {
 				if i == 1 {
-					texture.UpdateRegions([]graphics.TextureRegionUpdate{{Width: 1, Height: 1, Pixels: []byte{255, 255, 255, 255}}})
+					if err := texture.UpdateRegions([]graphics.TextureRegionUpdate{{Width: 1, Height: 1, Pixels: []byte{255, 255, 255, 255}}}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := scene.ExtractRender2DSystem("").Run(world); err != nil {
 					t.Fatal(err)
@@ -110,6 +115,7 @@ func TestDesktopHiDPIFramesKeepDirectRendering(t *testing.T) {
 					t.Fatal(err)
 				}
 				direct[i] = state.Composite2D.Direct
+				world.Maintain()
 			}
 			if configured {
 				if direct != [3]bool{true, true, true} || len(driver.targets) != 0 {

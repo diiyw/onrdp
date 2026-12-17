@@ -106,6 +106,7 @@ func (m *Mod) sshPointer(event scene.InputEvent, blocked bool) {
 			}
 		}
 	case scene.InputEventPress:
+		m.finishRemoteFileRename(false)
 		switch event.Button {
 		case input.MouseLeft:
 			s.clearSelection()
@@ -201,7 +202,7 @@ type sshKeyPress struct {
 }
 
 func (m *Mod) recordSSHKey(key input.KeyCode, state *input.State) {
-	if m.page != "rdp" || m.ssh == nil || m.confirm != "" || m.picker != nil ||
+	if m.page != "rdp" || m.ssh == nil || m.confirm != "" || m.editingRemoteFile() || m.picker != nil ||
 		m.status.State != rdpclient.StateConnected || state.Composing() {
 		return
 	}
@@ -228,7 +229,13 @@ func (m *Mod) sshKeys(state *input.State) bool {
 	}
 	presses := s.keyPresses
 	s.keyPresses = s.keyPresses[:0]
-	if m.confirm != "" || m.picker != nil || m.status.State != rdpclient.StateConnected {
+	if m.confirm != "" || m.editingRemoteFile() || m.picker != nil || m.status.State != rdpclient.StateConnected {
+		return true
+	}
+	if m.remoteFileMenu {
+		if state.KeyPressed(input.KeyEscape) {
+			m.closeRemoteFileMenu()
+		}
 		return true
 	}
 	// Clicking the terminal can clear the input control until the module

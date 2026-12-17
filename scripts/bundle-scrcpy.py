@@ -65,11 +65,11 @@ def build_library(target):
         files.append(ROOT / "native/scrcpy/vaapi_shim.c")
         includes = shlex.split(subprocess.check_output(
             ["pkg-config", "--cflags", "libva-drm", "libdrm"], text=True))
-        link += ["-Wl,--exclude-libs,ALL", "-Wl,-z,defs"]
+        link += ["-s", "-Wl,--exclude-libs,ALL", "-Wl,-z,defs"]
     elif target.startswith("win"):
         suffix = ".dll"
         options += ["--enable-d3d11va", "--enable-hwaccel=h264_d3d11va,h264_d3d11va2"]
-        link += ["-static-libgcc"]
+        link += ["-s", "-static-libgcc"]
         if sys.platform != "win32" and not os.environ.get("MSYSTEM"):
             arch = "aarch64" if target == "winarm64" else "x86_64"
             prefix = arch + "-w64-mingw32-"
@@ -79,7 +79,7 @@ def build_library(target):
     else:
         suffix = ".dylib"
         options += ["--enable-videotoolbox", "--enable-hwaccel=h264_videotoolbox"]
-        link = ["-dynamiclib", "-Wl,-install_name,@rpath/libonrdp-scrcpy.dylib"]
+        link = ["-dynamiclib", "-Wl,-S", "-Wl,-install_name,@rpath/libonrdp-scrcpy.dylib"]
         if sys.platform != "darwin":
             arch = target.split("-")[1]
             options += ["--enable-cross-compile", "--target-os=darwin", "--arch=" + arch,

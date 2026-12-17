@@ -22,6 +22,7 @@ type sshEvent struct {
 	state       rdpclient.State
 	err         error
 	runCommand  sshclient.CommandRunner
+	runFile     sshclient.FileRunner
 	fingerprint string
 	challenge   *sshChallenge
 	paste       *sshClipboardSnapshot
@@ -96,8 +97,8 @@ func (m *Mod) connectSSH(h store.Host) {
 		}
 		return sshclient.Run(ctx, cfg, verify, sshclient.Terminal{
 			Size: size, Resize: s.resize, Input: input, Output: s,
-			Ready: func(run sshclient.CommandRunner) {
-				s.post(sshEvent{state: rdpclient.StateConnected, runCommand: run})
+			Ready: func(run sshclient.CommandRunner, files sshclient.FileRunner) {
+				s.post(sshEvent{state: rdpclient.StateConnected, runCommand: run, runFile: files})
 			},
 		})
 	})
@@ -106,7 +107,11 @@ func (m *Mod) connectSSH(h store.Host) {
 func (m *Mod) startSSHTerminal(h store.Host, run func(context.Context, *sshTerminal, image.Point, <-chan []byte) error) {
 	m.closeSSHCopyMenu()
 	if m.ssh != nil {
+		if m.files != nil {
+			m.files.stop()
+		}
 		m.ssh.close()
+		m.closeFiles()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	size := image.Pt(80, 24)
@@ -268,7 +273,11 @@ func (tab *connectionTab) drainSSH() {
 		default:
 			tab.status = rdpclient.Snapshot{State: event.state, Error: event.err}
 			s.runCommand = event.runCommand
+			if event.runFile != nil {
+				tab.openFiles(event.runFile)
+			}
 			if event.state == rdpclient.StateClosed {
+				tab.closeFiles()
 				s.fingerprint = ""
 				s.challenge = nil
 				s.clearClipboardPaste()
@@ -297,6 +306,11 @@ func (m *Mod) updateSSH() {
 		m.closeSSHCopyMenu()
 		return
 	}
+	m.updateSSHFrame()
+}
+
+func (m *Mod) updateSSHFrame() {
+	s := m.ssh
 	if bounds, ok := m.node("rdp-stage").Bounds(); ok && bounds.Width > 0 && bounds.Height > 0 {
 		width, height := int(bounds.Width)-2*sshPadding, int(bounds.Height)-2*sshPadding
 		size := image.Pt(min(max(width/sshCellWidth, 1), 360), min(max(height/sshCellHeight, 1), 180))

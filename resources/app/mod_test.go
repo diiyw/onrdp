@@ -113,7 +113,7 @@ func mountRuntimeWithVault(t *testing.T, width, height int, host *module.Host, d
 		t.Fatalf("new runtime: %v", err)
 	}
 	t.Cleanup(func() { _ = runtime.Close() })
-	if _, err := runtime.MountEntry(); err != nil {
+	if _, err := runtime.Manager().StartEntry(); err != nil {
 		t.Fatalf("mount entry: %v", err)
 	}
 	if mod == nil || context == nil {
@@ -235,6 +235,50 @@ func TestDesktopHostListUsesFullWidthRows(t *testing.T) {
 	}
 }
 
+func TestCopyHostFromDetails(t *testing.T) {
+	c, m := mountFixtureSize(t, 1024, 700)
+	source := store.Host{
+		ID: "office", Name: "Office", Group: "Work", Address: "office.test", Port: 3390,
+		User: "user", Password: "test", Width: 1920, Height: 1080, Clipboard: true, RDPBitmapOnly: true,
+		SSHJump: store.SSHJump{Address: "jump.test", Port: 22, User: "jump", Password: "test"},
+	}
+	if err := m.vault.SaveHost(source); err != nil {
+		t.Fatal(err)
+	}
+	m.renderLists()
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	edit, _ := m.node("detail-edit").Bounds()
+	copyButton, ok := m.node("detail-copy").Bounds()
+	remove, _ := m.node("detail-delete").Bounds()
+	if !ok || copyButton.Y != edit.Y || copyButton.X < edit.X+edit.Width || copyButton.X+copyButton.Width > remove.X {
+		t.Fatal("copy button should sit between edit and delete")
+	}
+
+	m.click(c, "detail-copy")
+	if m.page != "edit" || m.draft.ID == "" || m.draft.ID == source.ID || visible(m.node("edit-delete")) {
+		t.Fatal("copy should open a new draft without a delete action")
+	}
+	m.click(c, "edit-cancel")
+	if len(m.vault.Snapshot().Hosts) != 1 || m.libraryHost != source.ID || m.fields["password"] != "" {
+		t.Fatal("cancel should discard the copy and keep the source selected")
+	}
+
+	m.click(c, "detail-copy")
+	want := source
+	want.ID, want.Name, want.Address = m.draft.ID, "Office - 副本", "other.test"
+	m.input("field-address", want.Address)
+	m.click(c, "edit-save")
+	m.renderLists()
+	if got, ok := m.findHost(want.ID); !ok || got != want || m.libraryHost != want.ID {
+		t.Fatal("saving should select a separate host with the edited address and copied settings")
+	}
+	if got, ok := m.findHost(source.ID); !ok || got != source {
+		t.Fatal("copying changed the source host")
+	}
+}
+
 func TestLibraryGroupsTrackHostEdits(t *testing.T) {
 	c, mod := mountFixtureSize(t, 1024, 700)
 	h := store.Host{ID: "office", Name: "Office", Address: "localhost", Port: 3389, User: "user", Password: "test", Group: "Work"}
@@ -329,7 +373,7 @@ func TestHostEditorSelectsExistingGroup(t *testing.T) {
 	}
 }
 
-func TestLibrarySearchRevealsMatchesInCollapsedGroups(t *testing.T) {
+func TestLibraryGroupsStartCollapsedAndRevealSearchMatches(t *testing.T) {
 	c, mod := mountFixture(t)
 	for _, h := range []store.Host{
 		{ID: "office", Name: "Office", Address: "office.test", Group: "Work"},
@@ -341,8 +385,6 @@ func TestLibrarySearchRevealsMatchesInCollapsedGroups(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mod.renderLists()
-	mod.click(c, "group:Work")
 	mod.renderLists()
 	assertRows := func(wantExpanded string, want ...string) {
 		t.Helper()
@@ -360,12 +402,23 @@ func TestLibrarySearchRevealsMatchesInCollapsedGroups(t *testing.T) {
 	mod.input("search", " OFFICE.TEST ")
 	mod.renderLists()
 	assertRows("true", "office")
+	mod.click(c, "group:Work")
+	mod.renderLists()
+	assertRows("false")
 	mod.input("search", "work")
 	mod.renderLists()
 	assertRows("true", "office", "desk")
 	mod.input("search", "")
 	mod.renderLists()
 	assertRows("false", "home")
+	mod.click(c, "group:Work")
+	mod.renderLists()
+	assertRows("true", "office", "desk", "home")
+	mod.input("search", "home")
+	mod.renderLists()
+	mod.input("search", "")
+	mod.renderLists()
+	assertRows("true", "office", "desk", "home")
 }
 
 // Saving a host through the UI must persist it and return to the host list.
@@ -786,7 +839,7 @@ func visible(node module.HTMLNode) bool {
 type testImageDecoder struct{}
 
 func (testImageDecoder) DecodeImage(_ []byte, _ string, _ graphics.TextureOptions) (*graphics.Texture, error) {
-	return graphics.CreateEmptyTexture(1, 1, 0, graphics.ResourceUsageDefault), nil
+	return graphics.CreateEmptyTexture(1, 1, 0, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault}), nil
 }
 
 // The session screen must expose a laid-out stage whose image is the remote
@@ -854,7 +907,7 @@ func TestRemoteInputReceivesKeyboardFocusWithoutPaintingCaret(t *testing.T) {
 	if !ok {
 		t.Fatal("remote input caret missing")
 	}
-	if background := world.GetRef[scene.UIBackground2D](caret); background.Shape.Fill.A*background.Alpha > 0 {
+	if background := world.GetRef[scene.UIShape2D[scene.UIBackground]](caret); background.Shape.Fill.A*background.Alpha > 0 {
 		t.Fatal("focused remote input paints a local caret")
 	}
 }
@@ -1290,6 +1343,7 @@ func TestHostSelectionAndConnectionTabs(t *testing.T) {
 			t.Fatalf("%s aria-current = %q, want current = %t", id, value, want)
 		}
 	}
+	click("group:" + group)
 	click("connect:workshop")
 	toggle, _ := mod.root.FindByID("group:" + group)
 	bounds, _ := toggle.Bounds()
@@ -1515,7 +1569,9 @@ func TestSidebarGroupEditingAndDragging(t *testing.T) {
 		t.Fatalf("groups after creating an empty group = %v", got)
 	}
 
-	click("group:Office")
+	if expanded, _ := attribute(c, "group:Office", "aria-expanded"); expanded != "false" {
+		t.Fatal("new group should start collapsed")
+	}
 	drag("group:Office", "group-branch:Office")
 	assertGroup("Office")
 	state.MoveMouse(center("search"))

@@ -42,16 +42,23 @@ func (m *Mod) cancelGroupEdit() {
 }
 
 func (m *Mod) groupEditorRow() module.HTMLNode {
-	row := m.node("group-edit-template").Clone()
-	row.SetAttribute("id", "group-edit")
-	field, _ := row.FindByID("group-name-template")
-	field.SetAttribute("id", "group-name-input")
-	field.SetAttribute("aria-label", m.tr("分组名称"))
-	field.SetAttribute("placeholder", m.tr("分组名称"))
-	field.SetAttribute("value", m.groupEdit.value)
+	return m.nameEditorRow("group", "分组名称", m.groupEdit.value, true)
+}
+
+func (m *Mod) nameEditorRow(prefix, label, value string, folder bool) module.HTMLNode {
+	row := m.node("name-edit-template").Clone()
+	row.SetAttribute("id", prefix+"-edit")
+	icon, _ := row.FindByID("name-folder-template")
+	icon.SetAttribute("id", prefix+"-folder")
+	icon.SetHidden(!folder)
+	field, _ := row.FindByID("name-input-template")
+	field.SetAttribute("id", prefix+"-name-input")
+	field.SetAttribute("aria-label", m.tr(label))
+	field.SetAttribute("placeholder", m.tr(label))
+	field.SetAttribute("value", value)
 	for _, action := range []struct{ template, id, key string }{
-		{"group-save-template", "group-save", "保存"},
-		{"group-cancel-template", "group-cancel", "取消"},
+		{"name-save-template", prefix + "-save", "保存"},
+		{"name-cancel-template", prefix + "-cancel", "取消"},
 	} {
 		button, _ := row.FindByID(action.template)
 		button.SetAttribute("id", action.id)
@@ -71,12 +78,17 @@ func (m *Mod) focusGroupEditor(c *module.Context) {
 		return
 	}
 	m.groupEdit.focus = false
-	viewport, _ := content.HTMLNode(content.Root(), "library-scroll")
+	revealEditorRow(c, "library-scroll", "group-edit")
+}
+
+func revealEditorRow(c *module.Context, viewportID, rowID string) {
+	content := c.Content()
+	viewport, _ := content.HTMLNode(content.Root(), viewportID)
 	area, ok := viewport.ScrollContainer()
 	if !ok {
 		return
 	}
-	row, _ := m.root.FindByID("group-edit")
+	row, _ := content.HTMLNode(content.Root(), rowID)
 	bounds, _ := row.Bounds()
 	clip, _ := viewport.Bounds()
 	scroll := content.Mut[scene.UIScroll](area)
@@ -103,10 +115,10 @@ func (m *Mod) saveGroup(c *module.Context) {
 		if m.libraryGroup == previous {
 			m.libraryGroup = name
 		}
-		for _, collapsed := range []map[string]bool{m.collapsedGroups, m.collapsedSearchGroups} {
-			if collapsed[previous] {
-				collapsed[name] = true
-				delete(collapsed, previous)
+		for _, overrides := range []map[string]bool{m.expandedGroups, m.collapsedSearchGroups} {
+			if overrides[previous] {
+				overrides[name] = true
+				delete(overrides, previous)
 			}
 		}
 	}

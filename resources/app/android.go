@@ -204,6 +204,7 @@ func (m *Mod) startAndroid(h store.Host) {
 	}
 	mirror.starting = true
 	m.mirror = mirror
+	m.openFiles(mirror.tools.Files(h.Address))
 	m.status = rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	m.route("rdp")
 	m.renderDisplays()
@@ -213,6 +214,7 @@ func (m *Mod) startAndroid(h store.Host) {
 func (m *Mod) finishAndroid(err error) {
 	m.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
 	if m.mirror != nil {
+		m.closeFiles()
 		m.mirror.close()
 		m.mirror = nil
 	}
@@ -227,6 +229,7 @@ func (tab *connectionTab) startPendingMirror(clipboard bool, wake func()) {
 		mirror.scan, mirror.cancelScan = nil, nil
 		if result.connectErr != nil {
 			tab.status = rdpclient.Snapshot{State: rdpclient.StateClosed, Error: result.connectErr}
+			tab.closeFiles()
 			mirror.close()
 			tab.mirror = nil
 			return

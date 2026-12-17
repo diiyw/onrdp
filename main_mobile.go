@@ -8,7 +8,7 @@ import (
 	"github.com/onix-engine/onix/project"
 )
 
-func runProject(plan project.ProjectPlan, source fs.FS) error {
+func runProject(plan project.CompiledProject, source fs.FS) error {
 	app, err := newProjectWindow(plan, source, nil)
 	if err != nil {
 		return err

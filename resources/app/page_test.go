@@ -109,7 +109,7 @@ type stubProvider struct {
 
 func (p *stubProvider) ResolveHTMLImage(source string, _, _ float32) (*graphics.Texture, bool) {
 	if p.texture == nil {
-		p.texture = graphics.CreateEmptyTexture(1, 1, render.TextureFormatRGBA8, graphics.ResourceUsageDefault)
+		p.texture = graphics.CreateEmptyTexture(1, 1, render.TextureFormatRGBA8, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
 	}
 	return p.texture, true
 }

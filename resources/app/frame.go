@@ -112,7 +112,7 @@ func (f *frameTexture) appIconSource(pkg string, pixels *image.RGBA) string {
 		f.appIcons = make(map[string]*graphics.Texture)
 	}
 	if f.appIcons[source] == nil {
-		f.appIcons[source] = graphics.CreateTextureByImageNoMipmap(pixels)
+		f.appIcons[source] = graphics.TextureFromImage(pixels, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
 	}
 	return source
 }
@@ -149,6 +149,7 @@ func (f *frameTexture) Apply(regions []rdpclient.Region, width, height int, gene
 	if len(regions) == 0 {
 		return false
 	}
+	previous := f.texture
 	for len(regions) > 0 {
 		count := min(len(regions), len(f.updates))
 		updates := f.updates[:0]
@@ -162,11 +163,16 @@ func (f *frameTexture) Apply(regions []rdpclient.Region, width, height int, gene
 		}
 		// Onix consumes CPU and driver uploads before returning. No borrowed
 		// pixels survive this call or grow a queue of historical frames.
-		f.texture.UpdateRegions(updates)
+		if err := f.texture.UpdateRegions(updates); err != nil {
+			// Onix updates the shared CPU buffer before uploading. Recreate
+			// the texture so the next draw retries the complete frame.
+			f.releaseTexture()
+			f.restoreTexture()
+		}
 		clear(updates)
 		regions = regions[count:]
 	}
-	return false
+	return f.texture != previous
 }
 
 func validRegion(region rdpclient.Region, width, height int) bool {
@@ -222,11 +228,11 @@ func (f *frameTexture) restoreTexture() {
 		return
 	}
 	width, height := f.width, f.height
-	f.texture = graphics.CreateTextureBySharedImage(&image.RGBA{
+	f.texture = graphics.TextureFromSharedImage(&image.RGBA{
 		Pix:    f.buffer,
 		Stride: width * 4,
 		Rect:   image.Rect(0, 0, width, height),
-	}, false, graphics.ResourceUsageDefault)
+	}, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
 	f.version++
 }
 

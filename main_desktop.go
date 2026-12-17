@@ -17,7 +17,7 @@ import (
 
 const windowCornerRadius = 16
 
-func runProject(plan project.ProjectPlan, source fs.FS) error {
+func runProject(plan project.CompiledProject, source fs.FS) error {
 	plan.Spec.Viewport.Mode = window.ViewportModeAdaptive
 	plan.Spec.Viewport.Width, plan.Spec.Viewport.Height = 1, 1
 	plan.Spec.Window.Decorations = window.DecorationNone

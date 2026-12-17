@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/onix-engine/onix/render"
@@ -17,6 +18,7 @@ type frameDriver struct {
 	created   uint32
 	destroyed int
 	batches   int
+	uploadErr error
 }
 
 func (d *frameDriver) CreateTexture(desc render.TextureDescriptor, pixels []byte) (render.TextureHandle, error) {
@@ -28,6 +30,9 @@ func (d *frameDriver) CreateTexture(desc render.TextureDescriptor, pixels []byte
 
 func (d *frameDriver) UpdateTextures(updates []render.TextureUpdate) error {
 	d.batches++
+	if d.uploadErr != nil {
+		return d.uploadErr
+	}
 	for _, update := range updates {
 		r := update.Region
 		for row := range r.Height {
@@ -55,8 +60,8 @@ func TestFrameUploadReusesMemoryAndConsumesBorrowedPixels(t *testing.T) {
 	f := &frameTexture{}
 	defer f.Dispose()
 	f.Apply(nil, 64, 64, 1)
-	if !f.texture.RenderHandleFor(device).Valid() {
-		t.Fatal("texture was not uploaded")
+	if handle, err := f.texture.RenderHandleFor(device); err != nil || !handle.Valid() {
+		t.Fatalf("texture was not uploaded: %v", err)
 	}
 	var regions [rdpclient.MaxFrameRegions]rdpclient.Region
 	var pixels [rdpclient.MaxFrameRegions][4]byte
@@ -97,6 +102,33 @@ func TestFrameUploadReusesMemoryAndConsumesBorrowedPixels(t *testing.T) {
 	}
 }
 
+func TestFrameRetriesFailedUploadFromSharedBuffer(t *testing.T) {
+	driver := &frameDriver{uploadErr: errors.New("upload failed")}
+	device, err := render.NewDevice(driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer device.Destroy()
+	f := &frameTexture{}
+	defer f.Dispose()
+	f.Apply(nil, 2, 2, 1)
+	if _, err := f.texture.RenderHandleFor(device); err != nil {
+		t.Fatal(err)
+	}
+	source := f.Source()
+	pixels := []byte{12, 34, 56, 255}
+	region := rdpclient.Region{X: 1, Y: 1, Width: 1, Height: 1, Pixels: pixels}
+	if !f.Apply([]rdpclient.Region{region}, 2, 2, 1) || f.Source() == source {
+		t.Fatal("failed upload did not refresh the image source")
+	}
+	if _, err := f.texture.RenderHandleFor(device); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(driver.pixels[12:], pixels) {
+		t.Fatal("recreated texture lost the failed update")
+	}
+}
+
 func TestFrameResizeReleasesOldTextureAndOversizedPixels(t *testing.T) {
 	driver := &frameDriver{}
 	device, err := render.NewDevice(driver)
@@ -107,7 +139,9 @@ func TestFrameResizeReleasesOldTextureAndOversizedPixels(t *testing.T) {
 	f := &frameTexture{}
 	defer f.Dispose()
 	f.Apply(nil, 64, 64, 1)
-	f.texture.RenderHandleFor(device)
+	if _, err := f.texture.RenderHandleFor(device); err != nil {
+		t.Fatal(err)
+	}
 	old := f.texture
 	f.Apply(nil, 8, 8, 2)
 	if old.Valid() || driver.destroyed != 1 || cap(f.buffer) != 8*8*4 {

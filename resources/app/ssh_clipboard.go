@@ -111,7 +111,7 @@ func (s *sshTerminal) clearClipboardPaste() {
 func (m *Mod) pasteSSHClipboard() {
 	m.closeSSHCopyMenu()
 	s := m.ssh
-	if s == nil || m.status.State != rdpclient.StateConnected || m.confirm != "" ||
+	if s == nil || m.status.State != rdpclient.StateConnected || m.confirm != "" || m.editingRemoteFile() ||
 		m.picker != nil || !m.vault.Settings().Clipboard || m.host == nil {
 		return
 	}

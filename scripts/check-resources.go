@@ -15,10 +15,10 @@ import (
 
 	"github.com/onix-engine/onix/graphics"
 	graphicssvg "github.com/onix-engine/onix/graphics/codec/svg"
-	"github.com/onix-engine/onix/html/parse"
 	"github.com/onix-engine/onix/project"
 	"github.com/onix-engine/onix/resource"
 	"github.com/onix-engine/onix/scene/node"
+	htmlui "github.com/onix-engine/onix/ui/html"
 )
 
 func main() {
@@ -33,14 +33,13 @@ func main() {
 	if err := manager.LoadRequired(); err != nil {
 		log.Fatal(err)
 	}
-	icons := referencedSVGs()
-	decoder := graphicssvg.Decoder{}
+	icons := referencedSVGs(manager)
 	for _, path := range icons {
 		data, err := fs.ReadFile(manager, path)
 		if err != nil {
 			log.Fatalf("packaged icon %s: %v", path, err)
 		}
-		texture, err := decoder.DecodeImage(data, graphics.TextureOptions{})
+		texture, err := graphicssvg.DecodeScaled[graphicssvg.DoubleRasterScale](data, graphics.TextureOptions{})
 		if err != nil {
 			log.Fatalf("decode packaged icon %s: %v", path, err)
 		}
@@ -52,11 +51,10 @@ func main() {
 	fmt.Printf("Verified %d packaged SVG icons\n", len(icons))
 }
 
-func referencedSVGs() []string {
-	source := os.DirFS(".")
-	plan, err := project.CompileProject(source, ".")
+func referencedSVGs(source fs.FS) []string {
+	plan, err := project.ReadCompiledProject(source)
 	if err != nil {
-		log.Fatalf("compile project from repository root: %v", err)
+		log.Fatal(err)
 	}
 	icons := make(map[string]struct{})
 	add := func(name string) {
@@ -67,28 +65,32 @@ func referencedSVGs() []string {
 	add(path.Join("resources", plan.Spec.Window.Icon))
 	for _, mod := range plan.Mods {
 		for _, asset := range mod.Resources {
-			add(asset.Path)
-			if asset.Kind != "html" {
-				continue
-			}
-			data, err := fs.ReadFile(source, asset.Path)
+			name, err := project.ResolveModResourcePath(mod.ID, asset.Path)
 			if err != nil {
 				log.Fatal(err)
 			}
-			doc, err := parse.ParseTree(string(data))
+			add(name)
+			if asset.Kind != "html" {
+				continue
+			}
+			data, err := fs.ReadFile(source, name+htmlui.CompiledDocumentSuffix)
 			if err != nil {
-				log.Fatalf("parse %s: %v", asset.Path, err)
+				log.Fatal(err)
+			}
+			page, err := htmlui.OpenCompiledDocument(data)
+			if err != nil {
+				log.Fatalf("open compiled %s: %v", name, err)
 			}
 			var visit func(*node.Node)
 			visit = func(n *node.Node) {
 				if n.Data == "img" {
-					add(path.Join(path.Dir(asset.Path), n.AttrValue("src")))
+					add(path.Join(path.Dir(name), n.AttrValue("src")))
 				}
 				for _, child := range n.Children {
 					visit(child)
 				}
 			}
-			visit(doc)
+			visit(page.Document)
 		}
 	}
 	return slices.Sorted(maps.Keys(icons))

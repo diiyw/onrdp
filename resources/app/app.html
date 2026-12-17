@@ -51,11 +51,11 @@ h3{font-size:14px}
 .group-rename{position:absolute;z-index:1;top:2px;right:3px;height:26px;border:0;opacity:0;pointer-events:none}
 .group-rename,.group-rename:hover,.group-rename:active{background:transparent}
 .group-header:hover .group-rename,.group-header:focus-within .group-rename,.group-header.selected .group-rename,.group-rename:focus-visible{opacity:1;pointer-events:auto}
-.group-edit{display:flex;align-items:center;gap:4px;width:100%;min-width:0;min-height:34px;padding:2px 1px 2px 6px}
-.group-edit img{width:15px;height:15px;flex-shrink:0}
-.group-edit input{flex:1;min-width:0;width:100%;height:27px;padding:0 5px;border:1px solid #a8abb3;border-radius:6px;background:#fff;color:inherit}
-.group-edit .group-action{font-size:15px}
-:where([data-theme="dark"]) .group-edit input{background:#202023;border-color:#62636d}
+.name-edit{display:flex;align-items:center;gap:4px;width:100%;min-width:0;min-height:34px;padding:2px 1px 2px 6px}
+.name-edit img{width:15px;height:15px;flex-shrink:0}
+.name-edit input{flex:1;min-width:0;width:100%;height:27px;padding:0 5px;border:1px solid #a8abb3;border-radius:6px;background:#fff;color:inherit}
+.name-edit .group-action{font-size:15px}
+:where([data-theme="dark"]) .name-edit input{background:#202023;border-color:#62636d}
 .shell[data-host-dragging],.shell[data-host-dragging] *{cursor:grabbing!important}
 .host-row .nav-item[data-dragging]{opacity:.55}
 .host-drag-preview{position:absolute;z-index:13;width:200px;margin:0;pointer-events:none;box-shadow:0 3px 10px rgba(0,0,0,.28)}
@@ -78,7 +78,7 @@ h3{font-size:14px}
 .page-scroll,.form-content{flex:1;min-height:0;overflow-y:auto}
 /* Bind every editor control to the scroll area before optional fields expand it. */
 .form-content{overflow-y:scroll}
-.page-scroll,.form-content{scrollbar-color:#a2a5ae #f1f1f3;scrollbar-width:thin}
+.page-scroll,.form-content,.sftp-panel,.sftp-list{scrollbar-color:#a2a5ae #f1f1f3;scrollbar-width:thin}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:52px 18px 54px}
 .empty-art{display:flex;align-items:center;justify-content:center;width:54px;height:48px;margin-bottom:14px;background:#e8edff;border:1px solid #647dcc;border-radius:12px}
 .empty-icon{width:26px;height:26px}
@@ -156,6 +156,44 @@ h3{font-size:14px}
 /* Remote desktop surface. The framebuffer is drawn as a CSS-sized image. */
 .rdp-page{position:absolute;height:calc(100vh - 40px);top:40px;left:0;bottom:0;right:0;background:#101012;overflow:hidden}
 .rdp-stage{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;background:#101012}
+.rdp-page[data-files="true"] .rdp-stage{width:calc(100% - 380px);right:auto}
+.sftp-panel{position:absolute;top:0;right:0;width:380px;max-width:100%;height:100%;display:flex;flex-direction:column;gap:8px;padding:12px 12px 6px;background:#f4f5f7;overflow-y:auto}
+.shell[data-session-window="true"] .sftp-panel{padding-top:48px}
+.sftp-bar{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.sftp-bar h3,.sftp-status{flex:1;min-width:0}
+.sftp-bar button,#sftp-cancel{width:28px;height:28px;padding:0;border:0;flex-shrink:0}
+.sftp-bar button[aria-pressed="true"]{background:#dfe6fb}
+:where([data-theme="dark"]) .sftp-bar button[aria-pressed="true"]{background:#38496a}
+.sftp-row[aria-pressed="true"] .check-box{background:#315bd1;border-color:#315bd1}
+.sftp-row[aria-pressed="true"] .check-box span{display:block;color:#fff}
+.sftp-path{position:relative;flex:1;min-width:0}
+.sftp-path input{display:block;width:100%;min-width:0;height:28px;padding:0 8px;background:#fff;color:inherit;border:1px solid #a8abb3;border-radius:7px}
+:where([data-theme="dark"]) .sftp-path input{background:#202023;border-color:#62636d}
+#sftp-matches{position:absolute;top:31px;left:0;width:100%;max-width:100%;z-index:5}
+#sftp-matches button[aria-selected="true"]{background:#dfe6fb}
+:where([data-theme="dark"]) #sftp-matches button[aria-selected="true"]{background:#38496a}
+.sftp-frame{flex:1;min-height:80px;padding:5px;background:#fff;border:1px solid #d9dade;border-radius:8px}
+.sftp-list{height:100%;overflow-x:hidden;overflow-y:auto}
+/* Onix overlays the 10px thin scrollbar on the right edge. */
+#sftp-list{padding-right:14px}
+#sftp-list .name-edit{height:30px;min-height:30px;padding:0 7px}
+.sftp-row{display:flex;width:100%;height:30px;min-width:0;justify-content:flex-start;text-align:left;background:transparent;border:0;padding:0 7px}
+.sftp-row[aria-pressed="true"]{background:#dfe6fb}
+.sftp-row .nav-label{flex:1}
+.sftp-note,.sftp-status{color:#565b68;font-size:12px;overflow-wrap:anywhere}
+.sftp-row .sftp-note{flex-shrink:0}
+#sftp-empty{padding:12px;text-align:center}
+#sftp-footer{display:flex;align-items:center;flex-shrink:0;gap:6px}
+#sftp-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sftp-paging{display:flex;gap:2px;flex-shrink:0}
+#sftp-paging button{width:24px;height:24px;min-height:24px;padding:0;border:0}
+.modal[data-kind="remote-files"] p{overflow-wrap:anywhere}
+:where([data-theme="dark"]) .sftp-panel{background:#28282d}
+:where([data-theme="dark"]) .sftp-frame{background:#202023;border-color:#49494f}
+:where([data-theme="dark"]) .sftp-row{background:transparent}
+:where([data-theme="dark"]) .sftp-row:hover{background:#3b3c43}
+:where([data-theme="dark"]) .sftp-row[aria-pressed="true"]{background:#38496a}
+:where([data-theme="dark"]) .sftp-note,:where([data-theme="dark"]) .sftp-status{color:#b7bac6}
 #ssh-credentials .form-row,#jump-fields .form-row{margin-bottom:12px}
 .ssh-credential-input{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .ssh-credential-input input{flex:1;min-width:100px}
@@ -201,7 +239,7 @@ h3{font-size:14px}
 .modal-card{position:relative;width:100%;max-width:420px;background:#ffffff;border:1px solid #a8abb3;border-radius:11px;padding:20px}
 .modal[data-kind="ssh-trust"] .modal-card,.modal[data-kind="jump-trust"] .modal-card{max-width:540px}
 .modal[data-kind="ssh-trust"] p,.modal[data-kind="jump-trust"] p{overflow-wrap:anywhere}
-.modal[data-kind="ssh-auth"] .modal-card{max-height:100%;overflow-y:auto}
+.modal[data-kind="ssh-auth"] .modal-card,.modal[data-kind="remote-files"] .modal-card{max-height:100%;overflow-y:auto}
 .modal[data-kind="ssh-auth"] p,.ssh-auth-answer label{overflow-wrap:anywhere}
 .ssh-auth-answer{margin-top:12px}
 .ssh-auth-answer input{height:36px;padding:0 10px}
@@ -235,7 +273,7 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .search{border-color:#62636d;background:#202023}
 :where([data-theme="dark"]) .search input{color:#f1f1f3}
 :where([data-theme="dark"]) .library-scroll{scrollbar-color:#656975 #18181b}
-:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content{scrollbar-color:#60616c #232326}
+:where([data-theme="dark"]) .page-scroll,:where([data-theme="dark"]) .form-content,:where([data-theme="dark"]) .sftp-panel,:where([data-theme="dark"]) .sftp-list{scrollbar-color:#60616c #232326}
 :where([data-theme="dark"]) .status-dot{background:#91939e}
 :where([data-theme="dark"]) .status-dot.live{background:#8faaff}
 :where([data-theme="dark"]) .empty-art{background:#2b3554;border-color:#8199e5}
@@ -314,9 +352,11 @@ h3{font-size:14px}
 .picker-menus{position:absolute;pointer-events:none}
 .picker-menu{pointer-events:auto;width:184px;min-width:0;max-width:calc(50vw - 2px);max-height:calc(100vh - 44px);overflow-y:auto;scrollbar-width:thin;padding:4px;background:#fafafb;border:1px solid #bfc1c9;border-radius:10px}
 #picker-submenu{position:absolute}
-.ssh-copy-menu{position:absolute;width:144px;max-width:100%;max-height:100%;z-index:11}
+.ssh-context-menu{position:absolute;width:144px;max-width:100%;max-height:100%;z-index:11}
 .picker-menu button,.picker-empty{width:100%;height:28px;min-height:28px;padding:0 8px;justify-content:flex-start;border:0;background:transparent;color:inherit;text-align:left}
-.ssh-copy-menu button{display:flex}
+.ssh-context-menu button{display:flex}
+.ssh-context-menu button.danger{color:#9c403b}
+:where([data-theme="dark"]) .ssh-context-menu button.danger{color:#f3aaa0}
 .picker-menu button:hover,.picker-menu button[aria-expanded="true"],.titlebar .chrome-icon[aria-current="page"]{background:#dfe6fb}
 .picker-menu .nav-label{flex:1;text-align:left}
 .picker-menu button:not([aria-haspopup]) img{display:none}
@@ -345,7 +385,7 @@ h3{font-size:14px}
 .shell[data-sidebar="false"] .page{left:0}
 #host-details{padding:30px;max-width:780px}
 .detail-name{font-size:24px;overflow-wrap:anywhere}
-.detail-actions{display:flex;gap:8px;margin:14px 0 28px}
+.detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 28px}
 .detail-row{display:flex;align-items:center;gap:14px;min-height:38px;border-bottom:1px solid #d9dade}
 .detail-row span:first-child{width:94px;flex-shrink:0;color:#656976;font-size:13px}
 .detail-row span:last-child{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -361,6 +401,10 @@ h3{font-size:14px}
 .shell[data-session-window="true"] .tool-panels{right:10px;top:44px}
 .fatal{top:40px}
 @media(max-width:719px){
+ .rdp-page[data-files="true"] .rdp-stage{width:100%;height:40%;bottom:auto}
+ .sftp-panel{width:100%;height:60%;top:40%}
+ .shell[data-session-window="true"] .sftp-panel{padding-top:12px}
+ .sftp-bar{flex-wrap:wrap}
  .sidebar-toggle{left:150px}
  .window-controls button{width:29px}
  .sidebar{width:150px;padding-left:6px}
@@ -389,6 +433,7 @@ h3{font-size:14px}
    <button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img class="icon-light" src="icons/toolbar-info.svg" alt=""><img class="icon-dark" src="icons/toolbar-info-dark.svg" alt=""></button>
    <button id="rdp-fullscreen" aria-label="全屏" title="全屏"><img class="icon-light" id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""><img class="icon-dark" id="rdp-fullscreen-icon-dark" src="icons/toolbar-fullscreen-dark.svg" alt=""></button>
    <button id="rdp-reconnect" aria-label="重连" title="重连"><img class="icon-light" src="icons/toolbar-reconnect.svg" alt=""><img class="icon-dark" src="icons/toolbar-reconnect-dark.svg" alt=""></button>
+   <button id="sftp-toggle" hidden aria-label="远程文件" title="远程文件" aria-pressed="false" aria-controls="sftp-panel"><img class="icon-light" src="icons/toolbar-folder.svg" alt=""><img class="icon-dark" src="icons/toolbar-folder-dark.svg" alt=""></button>
    <button id="rdp-keys-toggle" aria-label="远程快捷键" title="远程快捷键" aria-pressed="false" aria-controls="l10n-43"><img class="icon-light" src="icons/toolbar-keyboard.svg" alt=""><img class="icon-dark" src="icons/toolbar-keyboard-dark.svg" alt=""></button>
   </div>
  </div>
@@ -416,7 +461,7 @@ h3{font-size:14px}
  <div id="host-details" class="page-scroll" hidden>
   <h1 id="detail-name" class="detail-name"></h1>
   <p id="host-relay-source" class="form-help" hidden></p>
-  <div class="detail-actions"><button id="detail-connect" class="primary">连接</button><button id="detail-edit">编辑</button><button id="detail-delete" class="danger" type="button">删除</button></div>
+  <div class="detail-actions"><button id="detail-connect" class="primary">连接</button><button id="detail-edit">编辑</button><button id="detail-copy" type="button" title="复制主机">复制</button><button id="detail-delete" class="danger" type="button">删除</button></div>
   <h2 id="detail-heading" class="group-title">连接信息</h2>
   <div class="detail-row"><span id="protocol-label">协议</span><span id="detail-protocol"></span></div>
   <div class="detail-row"><span id="hosts-col-address">主机地址</span><span id="detail-address" class="mono"></span></div>
@@ -635,7 +680,29 @@ h3{font-size:14px}
   <button id="rdp-keyboard" class="rdp-input" type="button" tabindex="-1" aria-label="远程桌面输入" hidden></button>
   <div id="rdp-overlay" class="rdp-overlay"><span id="rdp-overlay-text">正在连接…</span><p id="rdp-error" class="rdp-error" hidden></p><button id="rdp-overlay-retry" class="primary" hidden>重新连接</button></div>
  </div>
-
+ <aside id="sftp-panel" class="sftp-panel" hidden aria-labelledby="sftp-title">
+  <div class="sftp-bar"><h3 id="sftp-title">远程文件</h3>
+   <button id="sftp-move-selected" class="quiet" aria-label="移动" title="移动" hidden><img class="icon-light" src="icons/arrow-bend-up-right.svg" alt=""><img class="icon-dark" src="icons/arrow-bend-up-right-dark.svg" alt=""></button>
+   <button id="sftp-delete-selected" class="quiet" aria-label="删除" title="删除" hidden><img class="icon-light" src="icons/trash.svg" alt=""><img class="icon-dark" src="icons/trash-dark.svg" alt=""></button>
+   <button id="sftp-all" class="quiet" aria-label="全选" title="全选" hidden><img class="icon-light" src="icons/selection-all.svg" alt=""><img class="icon-dark" src="icons/selection-all-dark.svg" alt=""></button>
+   <button id="sftp-multi" class="quiet" aria-label="多选" title="多选" aria-pressed="false"><img class="icon-light" src="icons/list-checks.svg" alt=""><img class="icon-dark" src="icons/list-checks-dark.svg" alt=""></button>
+   <button id="sftp-home" class="quiet" aria-label="主目录" title="主目录"><img class="icon-light" src="icons/house.svg" alt=""><img class="icon-dark" src="icons/house-dark.svg" alt=""></button>
+   <button id="sftp-refresh" class="quiet" aria-label="刷新" title="刷新"><img class="icon-light" src="icons/toolbar-reconnect.svg" alt=""><img class="icon-dark" src="icons/toolbar-reconnect-dark.svg" alt=""></button>
+   <button id="sftp-close" class="quiet" aria-label="关闭文件面板" title="关闭文件面板"><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button>
+  </div>
+  <div class="sftp-bar"><button id="sftp-up" class="quiet" aria-label="上一级" title="上一级"><img class="icon-light" src="icons/arrow-up.svg" alt=""><img class="icon-dark" src="icons/arrow-up-dark.svg" alt=""></button><div class="sftp-path">
+   <input id="sftp-path" class="mono" role="combobox" aria-label="前往目录" title="前往目录" aria-controls="sftp-matches" aria-autocomplete="list" aria-expanded="false" autocomplete="off" autocapitalize="none" spellcheck="false">
+   <div id="sftp-matches" class="picker-menu" role="listbox" hidden></div>
+  </div></div>
+  <div class="sftp-frame"><div class="sftp-list" id="sftp-scroll"><div id="sftp-list"></div><p id="sftp-empty" class="sftp-note" hidden>文件夹为空</p></div></div>
+  <div id="sftp-footer">
+   <span id="sftp-status" class="sftp-status" role="status"></span><span id="sftp-detail" class="sftp-note mono" hidden></span><button id="sftp-cancel" class="quiet" aria-label="取消" title="取消" hidden><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button>
+   <div id="sftp-paging" hidden>
+    <button id="sftp-prev" aria-label="上一页" title="上一页"><img class="icon-light" src="icons/back.svg" alt=""><img class="icon-dark" src="icons/back-dark.svg" alt=""></button>
+    <button id="sftp-next" aria-label="下一页" title="下一页"><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button>
+   </div>
+  </div>
+ </aside>
 </section>
 <div id="tool-panels" class="tool-panels" hidden><div id="l10n-43" class="rdp-keys" aria-label="远程快捷键" hidden><button id="key-cad" aria-label="Ctrl+Alt+Del" title="Ctrl+Alt+Del" ><img src="icons/toolbar-cad.svg" alt=""></button><button id="key-alt-tab" aria-label="Alt+Tab" title="Alt+Tab" ><img src="icons/toolbar-alt-tab.svg" alt=""></button><button id="key-win" aria-label="Win" title="Win" ><img src="icons/toolbar-win.svg" alt=""></button><button id="key-esc" aria-label="Esc" title="Esc" ><img src="icons/toolbar-esc.svg" alt=""></button><button id="key-tab" aria-label="Tab" title="Tab" ><img src="icons/toolbar-tab.svg" alt=""></button><button id="key-enter" aria-label="Enter" title="Enter" ><img src="icons/toolbar-enter.svg" alt=""></button><button id="key-backspace" aria-label="退格" title="退格" ><img src="icons/toolbar-backspace.svg" alt=""></button></div>
   <div id="android-keys" class="rdp-keys" role="group" aria-label="安卓按键" hidden>
@@ -647,7 +714,16 @@ h3{font-size:14px}
  </div>
 <div id="rdp-tooltip" class="rdp-tooltip" role="tooltip" hidden></div>
 <div id="sidebar-add-menu" class="picker-menu sidebar-add-menu" hidden><button id="add-host">添加主机</button><button id="add-group">添加分组</button></div>
-<div id="ssh-copy-menu" class="picker-menu ssh-copy-menu" hidden><button id="ssh-copy" type="button" tabindex="-1">复制</button><button id="ssh-paste" type="button" tabindex="-1">粘贴</button></div>
+<div id="ssh-copy-menu" class="picker-menu ssh-context-menu" hidden><button id="ssh-copy" type="button" tabindex="-1">复制</button><button id="ssh-paste" type="button" tabindex="-1">粘贴</button></div>
+<div id="sftp-menu" class="picker-menu ssh-context-menu" role="menu" aria-labelledby="sftp-title" hidden>
+ <button id="sftp-open" role="menuitem" tabindex="-1">打开</button>
+ <button id="sftp-download" role="menuitem" tabindex="-1">下载</button>
+ <button id="sftp-upload" role="menuitem" tabindex="-1">上传文件</button>
+ <button id="sftp-mkdir" role="menuitem" tabindex="-1">新建文件夹</button>
+ <button id="sftp-rename" role="menuitem" tabindex="-1">重命名</button>
+ <button id="sftp-move" role="menuitem" tabindex="-1">移动</button>
+ <button id="sftp-delete" role="menuitem" tabindex="-1" class="danger">删除</button>
+</div>
 <div id="host-drag-preview" class="nav-item selected host-drag-preview" aria-hidden="true" hidden><img class="icon-light" id="host-drag-device" src="icons/desktop.svg" alt=""><img class="icon-dark" id="host-drag-device-dark" src="icons/desktop-dark.svg" alt=""><span id="host-drag-name" class="nav-label"></span></div>
 <div id="host-picker" class="host-picker" hidden>
  <button id="picker-dismiss" class="picker-dismiss" tabindex="-1" aria-hidden="true"></button>
@@ -657,21 +733,23 @@ h3{font-size:14px}
  </div>
 </div>
 <div id="confirm-modal" class="modal" hidden><div class="modal-backdrop" aria-hidden="true"></div><div id="confirm-card" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-description"></p>
+ <div id="confirm-file" class="ssh-auth-answer" hidden><input id="confirm-file-name" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
  <div id="confirm-ssh" hidden><p id="confirm-ssh-endpoint" class="mono"></p><div id="confirm-ssh-prompts"></div></div>
  <div class="modal-actions"><button id="confirm-ssh-fill" hidden>填入验证码</button><button id="confirm-cancel">取消</button><button id="confirm-ok" class="danger">确认</button></div></div></div>
 <div id="toast" class="toast" role="status" hidden></div><div id="fatal" class="fatal" hidden><h2 id="l10n-40b">无法打开安全存储</h2><p id="fatal-message"></p></div>
 <div hidden><button id="language-template" class="language-option" aria-pressed="false"><span id="language-name"></span><span id="language-mark" aria-hidden="true"></span></button>
 <div id="ssh-answer-template" class="ssh-auth-answer"><label id="ssh-answer-label"></label><input id="ssh-answer-field" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
 <button id="form-picker-option-template" class="form-picker-option" type="button"></button>
+<button id="sftp-row-template" class="sftp-row" type="button"><span id="sftp-check" class="check-box" aria-hidden="true" hidden><span>✓</span></span><img id="sftp-folder" src="icons/folder.svg" alt=""><span id="sftp-name" class="nav-label"></span><span id="sftp-size" class="sftp-note"></span></button>
 <button id="picker-item-template" role="menuitem"><span id="picker-label" class="nav-label"></span><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button>
 <div id="group-template" class="group-branch">
  <div id="group-header" class="nav-item group-header">
-  <button id="group-toggle" class="group-toggle" aria-expanded="true"><img class="icon-light group-arrow" src="icons/chevron.svg" alt=""><img class="icon-dark group-arrow" src="icons/chevron-dark.svg" alt=""><img src="icons/folder.svg" alt=""><span id="group-name" class="group-name"></span><span id="group-count" class="group-count"></span></button>
+  <button id="group-toggle" class="group-toggle" aria-expanded="false"><img class="icon-light group-arrow" src="icons/chevron.svg" alt=""><img class="icon-dark group-arrow" src="icons/chevron-dark.svg" alt=""><img src="icons/folder.svg" alt=""><span id="group-name" class="group-name"></span><span id="group-count" class="group-count"></span></button>
   <button id="group-rename" class="group-action group-rename"><img src="icons/pencil.svg" alt=""></button>
  </div>
- <div id="group-hosts" class="group-hosts" role="group"></div>
+ <div id="group-hosts" class="group-hosts" role="group" hidden></div>
 </div>
-<div id="group-edit-template" class="group-edit"><img src="icons/folder.svg" alt=""><input id="group-name-template" autocomplete="off"><button id="group-save-template" class="group-action primary">✓</button><button id="group-cancel-template" class="group-action">×</button></div>
+<div id="name-edit-template" class="name-edit"><img id="name-folder-template" src="icons/folder.svg" alt=""><input id="name-input-template" autocomplete="off" autocapitalize="none" spellcheck="false"><button id="name-save-template" class="group-action primary">✓</button><button id="name-cancel-template" class="group-action">×</button></div>
 <div id="host-template" class="host-row"><button id="host-connect" class="nav-item"><img class="icon-light" id="host-device" src="icons/desktop.svg" alt=""><img class="icon-dark" id="host-device-dark" src="icons/desktop-dark.svg" alt=""><span id="host-name" class="nav-label"></span></button></div>
 <div id="android-tab-template" class="connection-tab android-tab"><button id="app-select" class="tab-name" role="tab"><img id="app-icon" src="icons/desktop.svg" alt=""><span id="app-name" class="tab-label"></span></button><button id="app-close" class="tab-close"><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button></div>
 <div id="tab-template" class="connection-tab"><button id="tab-name" class="tab-name" role="tab"><span id="tab-initial" class="tab-initial" aria-hidden="true"></span><span id="tab-label" class="tab-label"></span></button><button id="tab-close" class="tab-close"><img class="icon-light" src="icons/close.svg" alt=""><img class="icon-dark" src="icons/close-dark.svg" alt=""></button></div>
