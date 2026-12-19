@@ -24,7 +24,7 @@ type Tools struct {
 	library   string
 }
 
-func Resolve() (Tools, error) {
+func decoderTools() (Tools, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return Tools{}, err
@@ -52,9 +52,17 @@ func Resolve() (Tools, error) {
 		library = filepath.Join(dir, name)
 	}
 
+	return Tools{directory: dir, library: library}, nil
+}
+
+func Resolve() (Tools, error) {
+	t, err := decoderTools()
+	if err != nil {
+		return Tools{}, err
+	}
 	adb := os.Getenv("ADB")
 	if adb == "" {
-		adb = siblingOrPath(dir, "adb")
+		adb = siblingOrPath(t.directory, "adb")
 	}
 	adb, err = exec.LookPath(adb)
 	if err != nil {
@@ -64,7 +72,8 @@ func Resolve() (Tools, error) {
 	if err != nil {
 		return Tools{}, err
 	}
-	return Tools{ADB: adb, directory: dir, library: library}, nil
+	t.ADB = adb
+	return t, nil
 }
 
 func siblingOrPath(dir, name string) string {

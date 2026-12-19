@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Bundle the RustDesk core from its pinned upstream desktop release."""
+"""Bundle the RustDesk core from source or its pinned desktop release."""
 
 import argparse
 import hashlib
 from http.client import HTTPException
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -97,10 +98,16 @@ def bundle(target, directory):
     suffix, asset_id, checksum = ASSETS[target]
     filename = f"rustdesk-{VERSION}-{suffix}"
     asset_url = f"{REPOSITORY}/releases/download/{VERSION}/{filename}"
-    archive = download(filename, checksum, [
-        f"https://api.github.com/repos/rustdesk/rustdesk/releases/assets/{asset_id}?download=1",
-        asset_url,
-    ])
+    local = os.getenv("ONRDP_RUSTDESK_CORE")
+    if not local and target == "linux-amd64":
+        built = CACHE.parent / "linux-x86_64/librustdesk.so"
+        if built.is_file():
+            local = built
+    if not local:
+        archive = download(filename, checksum, [
+            f"https://api.github.com/repos/rustdesk/rustdesk/releases/assets/{asset_id}?download=1",
+            asset_url,
+        ])
     license_file = download("LICENCE", LICENSE_SHA256, [
         f"https://raw.githubusercontent.com/rustdesk/rustdesk/{COMMIT}/LICENCE",
     ])
@@ -114,7 +121,10 @@ def bundle(target, directory):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         binary = Path(work) / "core"
-        extract_core(archive, Path(work), binary)
+        if local:
+            shutil.copyfile(local, binary)
+        else:
+            extract_core(archive, Path(work), binary)
         binary.chmod(0o755)
         binary.replace(output)
     notices = directory / notice_directory
@@ -125,11 +135,20 @@ def bundle(target, directory):
         "license": "AGPL-3.0",
         "source": f"{REPOSITORY}/tree/{COMMIT}",
         "git_repository": REPOSITORY + ".git",
-        "build_recipe": f"{REPOSITORY}/blob/{COMMIT}/.github/workflows/flutter-build.yml",
+        "library_sha256": sha256(output),
         "target": target,
-        "upstream_archive": asset_url,
-        "upstream_archive_sha256": checksum,
     }
+    if local:
+        metadata["build_recipe"] = "scripts/build-rustdesk-core.sh"
+        for source in (metadata["build_recipe"], "patches/rustdesk-1.5.3-video.patch",
+                       "native/rustdesk/bridge.rs", "native/rustdesk/video.rs"):
+            destination = notices / source
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(Path(__file__).resolve().parents[1] / source, destination)
+    else:
+        metadata["build_recipe"] = f"{REPOSITORY}/blob/{COMMIT}/.github/workflows/flutter-build.yml"
+        metadata["upstream_archive"] = asset_url
+        metadata["upstream_archive_sha256"] = checksum
     (notices / "manifest.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     print(f"Bundled RustDesk {VERSION} in {output}")
 

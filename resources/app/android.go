@@ -141,6 +141,7 @@ type androidMirror struct {
 	androidTabList
 	tabsRevision  uint64
 	tools         scrcpy.Tools
+	forwardH264   chan<- scrcpy.VideoPacket
 	host          store.Host
 	run           *mirrorRun
 	scan          chan displayScan
@@ -268,7 +269,7 @@ func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
 	mirror.run = run
 	target := scrcpy.Target{
 		Address: mirror.host.Address, Wireless: mirror.host.Wireless && !mirror.starting,
-		DisplayID: run.display, Video: mirror.host.AndroidVideo,
+		DisplayID: run.display, Video: mirror.host.AndroidVideo, ForwardH264: mirror.forwardH264,
 	}
 	mirror.starting = false
 	run.native = mirror.tools.Start(target, clipboard, wake)
@@ -431,6 +432,11 @@ func (m *Mod) syncMirror() {
 		return
 	}
 	mirror.pixels = pixels
+	m.status.Codec, m.status.Received = "H.264", run.native.Received()
+	if mirror.decoder != decoder {
+		mirror.decoder = decoder
+		m.dirty = true
+	}
 	if width != run.width || height != run.height {
 		m.dirty = true
 		run.width, run.height = width, height
@@ -442,7 +448,6 @@ func (m *Mod) syncMirror() {
 		mirror.retries = 0
 		m.status.State = rdpclient.StateConnected
 		m.dirty = true
-		mirror.decoder = decoder
 		// A wireless connection has an addressable ADB transport after startup.
 		m.mirror.refreshDisplays(m.target.wake)
 		m.renderDisplays()

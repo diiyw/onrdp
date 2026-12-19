@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -115,5 +117,133 @@ func TestQUICSessionSurvivesPacketLoss(t *testing.T) {
 	}
 	if err := first.Receive(&reply, MaxPacket); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected stream FIN after final update, got %v", err)
+	}
+}
+
+func TestVideoRecordValidation(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		enabled bool
+		size    uint32
+	}{
+		{"unrequested", false, 1},
+		{"empty", true, 0},
+		{"oversized", true, maxVideo + 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			header := binary.BigEndian.AppendUint32(nil, h264Flag|test.size)
+			c := &Conn{h264: test.enabled, reader: bufio.NewReader(bytes.NewReader(header))}
+			if err := c.ReceiveDesktop(&Update{}); !errors.Is(err, errPacket) {
+				t.Fatalf("invalid video header: %v", err)
+			}
+		})
+	}
+}
+
+func TestDesktopTileNegotiation(t *testing.T) {
+	id, err := IdentityFromSecret(NewSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := Listen("127.0.0.1:0", id, Service{
+		Prepare: func(_ string) (func(context.Context, *Conn), bool) {
+			return func(_ context.Context, c *Conn) {
+				f := Frame{X: 8, Y: 7, Width: 1, Height: 1, Data: []byte{0, 1, 2, 255}, More: c.SupportsBinaryTiles()}
+				u := Update{Width: 25, Height: 31, Generation: 1 << 48, Frame: &f}
+				if c.SendTile(u) != nil {
+					return
+				}
+				if c.SupportsBinaryTiles() {
+					f.More = false
+					f.JPEG = true
+					if c.SendTile(u) != nil {
+						return
+					}
+				}
+				_ = c.Send(Update{State: "closed"})
+			}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	peer, err := NewPeer(server.socket.LocalAddr().String(), id.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binaryTiles := range []bool{false, true} {
+		var c *Conn
+		if binaryTiles {
+			c, err = peer.OpenDesktop(t.Context(), "desktop", false)
+		} else {
+			c, err = peer.Open(t.Context(), "desktop")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var u Update
+		if err = c.ReceiveDesktop(&u); err != nil || u.Width != 25 || u.Height != 31 || u.Generation != 1<<48 || u.Frame == nil || u.Frame.X != 8 || u.Frame.Y != 7 || u.Frame.More != binaryTiles || !bytes.Equal(u.Frame.Data, []byte{0, 1, 2, 255}) {
+			t.Fatalf("tile (binary=%v): %+v, %v", binaryTiles, u, err)
+		}
+		if binaryTiles {
+			if err = c.ReceiveDesktop(&u); err != nil || u.Frame == nil || !u.Frame.JPEG || u.Frame.More {
+				t.Fatalf("JPEG flags: %+v %v", u, err)
+			}
+		}
+		if err = c.ReceiveDesktop(&u); err != nil || u.Frame != nil || u.State != "closed" {
+			t.Fatalf("control update after tile: %+v %v", u, err)
+		}
+		c.Close()
+	}
+}
+
+func TestVideoCodecNegotiation(t *testing.T) {
+	id, err := IdentityFromSecret(NewSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := Listen("127.0.0.1:0", id, Service{
+		Prepare: func(_ string) (func(context.Context, *Conn), bool) {
+			return func(_ context.Context, c *Conn) {
+				for _, hevc := range []bool{false, true} {
+					if err := c.SendVideo(8, []byte{1, 2, 3}, hevc); err != nil && !errors.Is(err, errPacket) {
+						return
+					}
+				}
+				_ = c.Send(Update{State: "closed"})
+			}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	peer, err := NewPeer(server.socket.LocalAddr().String(), id.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mask := range []int{0, 1, 2, 3} {
+		conn, err := peer.OpenVideo(t.Context(), "desktop", mask&1 != 0, mask&2 != 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var u Update
+		for i, hevc := range []bool{false, true} {
+			if mask&(1<<i) == 0 {
+				continue
+			}
+			if err = conn.ReceiveDesktop(&u); err != nil || u.Generation != 8 || u.HEVC != hevc || !bytes.Equal(u.Video, []byte{1, 2, 3}) {
+				t.Fatalf("mask %d, HEVC %v, update %+v, error %v", mask, hevc, u, err)
+			}
+		}
+		if err = conn.ReceiveDesktop(&u); err != nil || u.Video != nil || u.State != "closed" {
+			t.Fatalf("mask %d, update %+v, error %v", mask, u, err)
+		}
+		conn.Close()
 	}
 }

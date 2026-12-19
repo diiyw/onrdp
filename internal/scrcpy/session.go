@@ -59,9 +59,18 @@ func (v VideoOptions) Validate() error {
 	return nil
 }
 
+// VideoPacket owns one complete access unit, including any codec configuration.
+type VideoPacket struct {
+	HEVC          bool
+	Generation    uint64
+	Data          []byte
+	Width, Height int
+}
+
 type Target struct {
-	Address   string
-	DisplayID int  // Zero selects the default display.
-	Wireless  bool // Connect to Address over TCP before selecting it.
-	Video     VideoOptions
+	Address     string
+	DisplayID   int  // Zero selects the default display.
+	Wireless    bool // Connect to Address over TCP before selecting it.
+	Video       VideoOptions
+	ForwardH264 chan<- VideoPacket // When set, bypass the local decoder.
 }

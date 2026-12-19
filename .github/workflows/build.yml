@@ -47,9 +47,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config nasm libva-dev libdrm-dev \
-            freerdp3-dev libwinpr3-dev libx11-dev libxrandr-dev libxext-dev libxrender-dev \
-            libxi-dev libwayland-dev libxkbcommon-dev libgl-dev
-          pkg-config --atleast-version=3.32 freerdp3
+            cmake patchelf zlib1g-dev libssl-dev libicu-dev libavcodec-dev libavutil-dev libswscale-dev \
+            libx11-dev libxrandr-dev libxext-dev libxrender-dev \
+            libxi-dev libwayland-dev libxkbcommon-dev libgl-dev \
+            clang libclang-dev libgtk-3-dev libappindicator3-dev libasound2-dev libdbus-1-dev \
+            libevdev-dev libgstreamer-plugins-base1.0-dev libopus-dev libpam0g-dev libpipewire-0.3-dev \
+            libpulse-dev libsodium-dev libudev-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxdo-dev libxkbcommon-x11-dev libxtst-dev libaom-dev libvpx-dev libyuv-dev
+      - name: Build FreeRDP with FFmpeg hardware decoding
+        run: |
+          scripts/build-freerdp-linux.sh
+          echo "PKG_CONFIG_PATH=$PWD/.native/linux/rdp/install/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PWD/.native/linux/rdp/install/lib" >> "$GITHUB_ENV"
+      - name: Build RustDesk with compressed video callbacks
+        run: scripts/build-rustdesk-core.sh
       - name: Test and package
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -61,6 +72,11 @@ jobs:
           sudo apt-get install -y ./dist/linux/onrdp-linux-amd64.deb
           test -x /usr/bin/onrdp
           test -s /opt/onrdp/resources/base.dat
+          ONRDP_RUSTDESK_LIB=/opt/onrdp/lib/librustdesk.so \
+            ONRDP_SCRCPY_LIBRARY=/opt/onrdp/tools/scrcpy/libonrdp-scrcpy.so \
+            go test ./internal/rustdesk -run TestNativeRustDeskVideo -count=1
+          ONRDP_SCRCPY_LIBRARY=/opt/onrdp/tools/scrcpy/libonrdp-scrcpy.so \
+            go test ./resources/app -run TestNativeRelayDesktopFallback -count=1
       - uses: actions/upload-artifact@v7
         with:
           name: installer-linux-amd64

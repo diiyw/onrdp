@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送 `main` 或更新拉取请求时构建桌面安装包。在 Actions 页面手动运行 `Build desktop installers` 并填写 `release_tag`（如 `v0.2.0`），所有平台构建成功后会发布到 GitHub Releases。留空时可手动构建并从工作流运行页面下载产物。
 
-需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.16.0，不依赖相邻的引擎目录。
+需要 Go 1.27+、C 编译器、pkg-config，以及 FreeRDP 3.32+ 的开发库（`freerdp3`、`freerdp-client3`、`winpr3`）。所有协议调用直接链接原生库，构建必须启用 cgo。通过 Go Modules 获取 Onix v0.17.0，不依赖相邻的引擎目录。
 
 ### macOS 开发环境
 
@@ -83,7 +83,9 @@ scripts/build-macos.sh
 
 ### Linux amd64 打包
 
-在开发环境的基础上，安装 `nasm`、`libva-dev` 和 `libdrm-dev`，再生成便携包和 `.deb` 安装包。
+Linux 打包基于 Ubuntu 24.04。安装 `nasm`、`libva-dev`、`libdrm-dev`、`cmake`、`patchelf`、`libssl-dev`、`libicu-dev`、`zlib1g-dev`、`libavcodec-dev`、`libavutil-dev` 和 `libswscale-dev`。打包脚本自动构建带 FFmpeg 硬解和解码状态回调的 FreeRDP 3.33.0，通过 `$ORIGIN/lib` 加载随包的 FreeRDP 和 WinPR。
+
+如需 RustDesk 压缩码流，先按 [Linux 构建工作流](../.github/workflows/build.yml) 安装 Rust 工具链及依赖，运行 `scripts/build-rustdesk-core.sh`。打包脚本优先使用该核心，未构建时沿用官方核心。
 
 ```sh
 scripts/build-linux.sh
@@ -122,6 +124,12 @@ python3 scripts/build-windows.py
 硬件设备初始化失败时，FFmpeg 会尝试软件解码。未编入硬解的 FreeRDP、未协商 RDPGFX 的会话和「流畅」档使用传统 RDP 图形路径。遇到显示兼容性问题时，可在启动 OnRDP 前设置 `ONRDP_HW_DECODE=0`，让全部 RDP 会话使用传统路径。
 
 从终端启动时可设置 `WLOG_FILTER=com.freerdp.codec:DEBUG` 查看解码器日志。macOS 的 `VideoToolbox H.264 decoder: hardware` 表示启用了硬解。Linux 可用 `FREERDP_HWCTX_DEVICE` 指定 VA-API 渲染节点。
+
+## 中转编码和连接统计
+
+Linux 中转机使用系统 FFmpeg 的 `h264_vaapi` 编码。可设置 `ONRDP_VAAPI_DEVICE=/dev/dri/renderD128` 指定编码设备，或用 `ONRDP_HW_ENCODE=0` 禁用。观看端协商支持 H.264 和二进制图块后，中转机会检查变化的图块面积。在相邻间隔不超过 400 ms 的三次大范围更新中，每次覆盖至少四分之一屏幕时尝试建立编码器。比较缓冲区上限为 16,777,216 像素。宽高需要是偶数且各不少于 64 像素。编码失败或观看端拒绝视频后，本次连接会使用图块，并补发整个画面。
+
+连接信息每秒采样一次。FPS 统计前台实际提交的画面更新次数。接收速率按协议层的字节数计算，不含底层网络包头。RustDesk 直连使用原生核心上报的速率。中转时统计观看端收到的 OnRDP 消息和视频包。
 
 ## RustDesk 核心库
 

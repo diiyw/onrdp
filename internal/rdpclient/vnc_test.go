@@ -45,9 +45,9 @@ func testVNCSession(t *testing.T, quality Quality, preferRaw bool, format, red, 
 		}
 		defer socket.Close()
 		_ = socket.SetDeadline(time.Now().Add(5 * time.Second))
-		encodings := []byte{2, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33}
+		encodings := []byte{2, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 16, 0, 0, 0, 5, 0, 0, 0, 0, 255, 255, 255, 33}
 		if preferRaw {
-			encodings[11], encodings[15] = 0, 5
+			encodings[11], encodings[15], encodings[19], encodings[23] = 0, 7, 16, 5
 		}
 		server <- runVNCFixture(socket, updated, encodings, format, red, green, blue)
 	}()

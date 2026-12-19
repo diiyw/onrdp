@@ -26,6 +26,13 @@ import (
 // forwards platform input to the UI module.
 type testScene struct{}
 
+type clipboardConfigClient struct {
+	remoteClient
+	config rdpclient.Config
+}
+
+func (c *clipboardConfigClient) Connect(config rdpclient.Config) { c.config = config }
+
 // Exercise narrow windows as well as the default desktop size.
 const (
 	fixtureWidth  = 420

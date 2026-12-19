@@ -255,7 +255,7 @@ func (m *Mod) startRelaySession(h *relayHost) {
 		if m.client != nil {
 			m.client.Close()
 		}
-		client := openRelayDesktop(h.conn.ctx, h.conn.peer, h.id, m.target.wake, prompt)
+		client := openRelayDesktop(h, m.target.wake, prompt)
 		m.client = client
 		if h.host.Protocol == store.Android {
 			m.relayTabs = nil

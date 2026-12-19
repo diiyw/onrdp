@@ -9,21 +9,14 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"onrdp/internal/i18n"
 )
 
-type library struct {
-	unload func()
-	abi    func() uint32
-	open   func() uintptr
-	decode func(uintptr, *byte, int32, **byte, *int32, *int32, *int32) int32
-	close  func(uintptr)
-}
-
 type Session struct {
+	received      atomic.Uint64
 	cancel        context.CancelFunc
 	finished      chan struct{}
 	wake          func()
@@ -64,8 +57,9 @@ func (t Tools) Start(target Target, clipboard bool, wake func()) *Session {
 	return s
 }
 
-func (s *Session) Close() { s.cancel() }
-func (s *Session) Wait()  { <-s.finished }
+func (s *Session) Received() uint64 { return s.received.Load() }
+func (s *Session) Close()           { s.cancel() }
+func (s *Session) Wait()            { <-s.finished }
 func (s *Session) State() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,7 +101,7 @@ func (s *Session) Screenshot(displayed []byte) *image.NRGBA {
 	}
 }
 
-func (s *Session) readVideo(r net.Conn, core *library, handle uintptr) error {
+func (s *Session) readVideo(ctx context.Context, r net.Conn, decoder *Decoder, forward chan<- VideoPacket) error {
 	// A newly advertised display can accept both sockets before its encoder
 	// produces a frame. An established static screen may stay idle indefinitely.
 	if err := r.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
@@ -123,18 +117,19 @@ func (s *Session) readVideo(r net.Conn, core *library, handle uintptr) error {
 	}
 	var header [12]byte
 	var packet []byte
-	var prefix int
-	const maxPacket = 32 << 20
+	var prefix, w, h int
 	for {
 		if _, err := io.ReadFull(r, header[:]); err != nil {
 			return err
 		}
 		if header[0]&0x80 != 0 {
+			w = int(binary.BigEndian.Uint32(header[4:]))
+			h = int(binary.BigEndian.Uint32(header[8:]))
 			prefix = 0
 			continue
 		} // session metadata on rotation or resize
 		n := binary.BigEndian.Uint32(header[8:])
-		if n == 0 || n > uint32(maxPacket-prefix) {
+		if n == 0 || n > uint32(maxVideoPacket-prefix) {
 			return fmt.Errorf("invalid video packet length %d", n)
 		}
 		size := prefix + int(n)
@@ -148,54 +143,54 @@ func (s *Session) readVideo(r net.Conn, core *library, handle uintptr) error {
 		if _, err := io.ReadFull(r, packet[prefix:]); err != nil {
 			return err
 		}
+		s.received.Add(uint64(n) + 12)
 		if header[0]&0x40 != 0 {
 			prefix = size
 			continue
 		} // prepend codec configuration to the next access unit
 		prefix = 0
-		var pixels *byte
-		var width, height, stride int32
-		code := core.decode(handle, &packet[0], int32(size), &pixels, &width, &height, &stride)
-		if code == 0 {
-			continue
-		}
-		backends := [...]string{"", "software", "VA-API", "D3D11VA", "VideoToolbox"}
-		if code < 0 || code >= int32(len(backends)) {
-			return fmt.Errorf("FFmpeg decode error %d", code)
-		}
-		if pixels == nil || width <= 0 || height <= 0 || width > 65535 || height > 65535 || int64(width)*int64(height) > 8192*8192 || stride < width*4 || int64(stride)*int64(height) > 1<<30 {
-			return fmt.Errorf("invalid decoded frame %dx%d", width, height)
+		if forward != nil {
+			if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+				return fmt.Errorf("invalid video dimensions %dx%d", w, h)
+			}
+			s.mu.Lock()
+			changed := s.width != w || s.height != h
+			s.width, s.height = w, h
+			s.mu.Unlock()
+			// Inter frames depend on preceding packets. Pass ownership in order
+			// and allow a display switch to interrupt a blocked handoff.
+			select {
+			case forward <- VideoPacket{Data: packet, Width: w, Height: h}:
+				packet = nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if changed {
+				s.wake()
+			}
+		} else {
+			frame, backend, err := decoder.Decode(packet, s.spare)
+			if err != nil {
+				return err
+			}
+			if frame.Pix == nil {
+				continue
+			}
+			s.mu.Lock()
+			s.front, s.spare = frame.Pix, s.front
+			s.width, s.height, s.decoder = frame.Rect.Dx(), frame.Rect.Dy(), backend
+			notify := !s.pending
+			s.pending = true
+			s.mu.Unlock()
+			if notify {
+				s.wake()
+			}
 		}
 		if firstFrame {
 			if err := r.SetReadDeadline(time.Time{}); err != nil {
 				return err
 			}
 			firstFrame = false
-		}
-		row := int(width) * 4
-		data := unsafe.Slice(pixels, int(stride)*int(height))
-		buf := s.spare
-		length := row * int(height)
-		if cap(buf) < length {
-			buf = make([]byte, length)
-		} else {
-			buf = buf[:length]
-		}
-		if row == int(stride) {
-			copy(buf, data)
-		} else {
-			for y := 0; y < int(height); y++ {
-				copy(buf[y*row:(y+1)*row], data[y*int(stride):])
-			}
-		}
-		s.mu.Lock()
-		s.front, s.spare = buf, s.front
-		s.width, s.height, s.decoder = int(width), int(height), backends[code]
-		notify := !s.pending
-		s.pending = true
-		s.mu.Unlock()
-		if notify {
-			s.wake()
 		}
 	}
 }

@@ -5,14 +5,18 @@ import (
 	"compress/flate"
 	"context"
 	"image"
+	"image/draw"
+	"image/jpeg"
 	"io"
 	"maps"
 	"sync"
+	"time"
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
 	"onrdp/internal/scrcpy"
+	"onrdp/internal/store"
 )
 
 type relayDesktop struct {
@@ -37,20 +41,20 @@ type relayDesktop struct {
 	android      *androidTabList // immutable once published to the UI thread
 }
 
-func openRelayDesktop(ctx context.Context, peer relay.Peer, id string, wake func(), prompt *jumpKeyPrompt) *relayDesktop {
-	ctx, cancel := context.WithCancel(ctx)
+func openRelayDesktop(h *relayHost, wake func(), prompt *jumpKeyPrompt) *relayDesktop {
+	ctx, cancel := context.WithCancel(h.conn.ctx)
 	d := &relayDesktop{
 		ctx: ctx, cancel: cancel, wake: wake, input: make(chan relay.Input, 128),
 		status: rdpclient.Snapshot{State: rdpclient.StateConnecting},
 	}
-	go d.run(peer, id, prompt)
+	go d.run(h.conn.peer, h.id, h.host.Protocol, prompt)
 	return d
 }
 
-func (d *relayDesktop) run(peer relay.Peer, id string, prompt *jumpKeyPrompt) {
+func (d *relayDesktop) run(peer relay.Peer, id string, protocol string, prompt *jumpKeyPrompt) {
 	defer prompt.request.Store(nil)
 	defer d.cancel()
-	err := d.receive(peer, id, prompt)
+	err := d.receive(peer, id, protocol, prompt)
 	if err == nil && d.ctx.Err() != nil {
 		return
 	}
@@ -60,8 +64,16 @@ func (d *relayDesktop) run(peer relay.Peer, id string, prompt *jumpKeyPrompt) {
 	d.wake()
 }
 
-func (d *relayDesktop) receive(peer relay.Peer, id string, prompt *jumpKeyPrompt) error {
-	conn, err := peer.Open(d.ctx, id)
+func (d *relayDesktop) receive(peer relay.Peer, id string, protocol string, prompt *jumpKeyPrompt) error {
+	decoders := &scrcpy.VideoDecoders{}
+	switch protocol {
+	case store.Android, "", "rdp", store.VNC:
+		decoders.AVC, _ = scrcpy.OpenDecoder()
+	case store.RustDesk:
+		decoders = scrcpy.OpenVideoDecoders()
+	}
+	defer decoders.Close()
+	conn, err := peer.OpenVideo(d.ctx, id, decoders.AVC != nil, decoders.HEVC != nil)
 	if err != nil {
 		return err
 	}
@@ -70,10 +82,47 @@ func (d *relayDesktop) receive(peer relay.Peer, id string, prompt *jumpKeyPrompt
 	defer stop()
 	go writeRelayInputs(d.ctx, conn, d.input)
 
+	var spare []byte
+	var fallback bool
+	var lastPaint time.Time
+
 	for {
 		var update relay.Update
-		if err := conn.Receive(&update, relay.MaxPacket); err != nil {
+		if err := conn.ReceiveDesktop(&update); err != nil {
 			return relay.ErrConnection
+		}
+		d.mu.Lock()
+		d.status.Received += update.WireBytes
+		d.mu.Unlock()
+		if update.Video != nil {
+			if fallback {
+				continue
+			}
+			packet := scrcpy.VideoPacket{Generation: update.Generation, HEVC: update.HEVC, Data: update.Video}
+			frame, backend, err := decoders.Decode(packet, spare)
+			if err != nil {
+				if protocol == store.Android {
+					return relaySessionError(err.Error())
+				}
+				// Ignore queued inter frames until the relay restores pixels.
+				fallback = true
+				d.send(relay.Input{Kind: "video-fallback"})
+				continue
+			}
+			if frame.Pix != nil {
+				codec := "H.264"
+				if update.HEVC {
+					codec = "H.265"
+				} else if protocol != store.Android && protocol != store.RustDesk {
+					codec = "VA-API → H.264"
+				}
+				spare, err = d.publishVideo(frame, update.Generation, codec, backend)
+				if err != nil {
+					return err
+				}
+				d.wake()
+			}
+			continue
 		}
 		if update.State == "closed" {
 			return relaySessionError(update.Error)
@@ -84,8 +133,39 @@ func (d *relayDesktop) receive(peer relay.Peer, id string, prompt *jumpKeyPrompt
 		if err := d.apply(update); err != nil {
 			return err
 		}
+		if tile := update.Frame; tile != nil {
+			// Normally repaint once per batch. Still show progress if the
+			// incoming tiles span multiple display refreshes on a slow link.
+			if tile.More && time.Since(lastPaint) < time.Second/60 {
+				continue
+			}
+			lastPaint = time.Now()
+		}
 		d.wake()
 	}
+}
+
+// Decode outside the UI lock, then swap buffers. FlushInto only reads the
+// current frame while holding the same lock.
+func (d *relayDesktop) publishVideo(frame image.RGBA, generation uint64, codec, backend string) ([]byte, error) {
+	w, h := frame.Rect.Dx(), frame.Rect.Dy()
+	if !relay.ValidSize(w, h) {
+		return nil, relay.ErrConnection
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var spare []byte
+	if d.frame != nil {
+		spare = d.frame.Pix
+		if d.frame.Rect != frame.Rect || d.status.Generation != generation {
+			d.focus = image.Rectangle{}
+		}
+	}
+	d.frame, d.dirty = &frame, frame.Rect
+	d.status.Codec, d.status.Decoder = codec, backend
+	d.status.Width, d.status.Height, d.status.Generation = w, h, generation
+	d.status.State = rdpclient.StateConnected
+	return spare, nil
 }
 
 func writeRelayInputs(ctx context.Context, conn *relay.Conn, inputs <-chan relay.Input) {
@@ -110,6 +190,17 @@ func relaySessionError(message string) error {
 }
 
 func (d *relayDesktop) apply(update relay.Update) error {
+	// Only the receive worker owns the decoder scratch. Keep the UI lock
+	// available while decompressing large updates.
+	tile := update.Frame
+	w, h := update.Width, update.Height
+	var pixels []byte
+	if tile != nil {
+		pixels = d.decodeTile(tile, w, h)
+		if pixels == nil {
+			return relay.ErrConnection
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if tabs := update.AndroidTabs; tabs != nil {
@@ -147,27 +238,19 @@ func (d *relayDesktop) apply(update relay.Update) error {
 		update.Height == d.status.Height && update.Generation == d.status.Generation && rect.In(d.frame.Bounds()) {
 		d.focus = *rect
 	}
-	tile := update.Frame
 	if tile == nil {
 		return nil
 	}
-	w, h := update.Width, update.Height
-	if !relay.ValidSize(w, h) || tile.X < 0 || tile.Y < 0 || tile.Width <= 0 || tile.Height <= 0 ||
-		tile.X > w || tile.Y > h || tile.Width > w-tile.X || tile.Height > h-tile.Y {
-		return relay.ErrConnection
+	d.status.Decoder = "software"
+	switch {
+	case tile.JPEG:
+		d.status.Codec = "JPEG"
+	case tile.Compressed:
+		d.status.Codec = "DEFLATE"
+	default:
+		d.status.Codec = "Raw"
 	}
 	stride := tile.Width * 4
-	length := stride * tile.Height
-	if length > relay.FrameChunkBytes {
-		return relay.ErrConnection
-	}
-	pixels := tile.Data
-	if tile.Compressed {
-		pixels = d.inflateTile(tile.Data, length)
-	}
-	if len(pixels) != length {
-		return relay.ErrConnection
-	}
 	if d.frame == nil || d.status.Width != w || d.status.Height != h || d.status.Generation != update.Generation {
 		d.focus = image.Rectangle{}
 		d.frame = image.NewRGBA(image.Rect(0, 0, w, h))
@@ -183,6 +266,43 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	return nil
 }
 
+func (d *relayDesktop) decodeTile(tile *relay.Frame, w, h int) []byte {
+	length := tile.PixelBytes(w, h)
+	if length == 0 || len(tile.Data) > relay.FrameChunkBytes || tile.JPEG && tile.Compressed {
+		return nil
+	}
+	switch {
+	case tile.Compressed:
+		return d.inflateTile(tile.Data, length)
+	case tile.JPEG:
+		// Validate the encoded dimensions before allocating the decoded image.
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(tile.Data))
+		if err != nil || cfg.Width != tile.Width || cfg.Height != tile.Height {
+			return nil
+		}
+		img, err := jpeg.Decode(bytes.NewReader(tile.Data))
+		bounds := image.Rect(0, 0, tile.Width, tile.Height)
+		if err != nil || img.Bounds() != bounds {
+			return nil
+		}
+		pixels := d.tileBuffer(length)
+		dst := image.RGBA{Pix: pixels, Stride: tile.Width * 4, Rect: bounds}
+		draw.Draw(&dst, bounds, img, image.Point{}, draw.Src)
+		return pixels
+	case len(tile.Data) == length:
+		return tile.Data
+	default:
+		return nil
+	}
+}
+
+func (d *relayDesktop) tileBuffer(length int) []byte {
+	if cap(d.tilePixels) < length {
+		d.tilePixels = make([]byte, length)
+	}
+	return d.tilePixels[:length]
+}
+
 // Each tile is a separate DEFLATE stream. Reuse the decoder and validate the
 // exact output size before any pixels are committed to the framebuffer.
 func (d *relayDesktop) inflateTile(data []byte, length int) []byte {
@@ -194,10 +314,7 @@ func (d *relayDesktop) inflateTile(data []byte, length int) []byte {
 		return nil
 	}
 	defer d.inflater.Close()
-	if cap(d.tilePixels) < length {
-		d.tilePixels = make([]byte, length)
-	}
-	pixels := d.tilePixels[:length]
+	pixels := d.tileBuffer(length)
 	if _, err := io.ReadFull(d.inflater, pixels); err != nil {
 		return nil
 	}

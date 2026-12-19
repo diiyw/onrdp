@@ -3,6 +3,8 @@
 package app
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
 	"image"
 	"io"
@@ -76,6 +78,7 @@ case "$5" in *.APK) echo 'INSTALL_FAILED_TEST' >&2; exit 1 ;; esac
 
 type androidDeviceFixture struct {
 	keys                 <-chan []byte
+	touches              <-chan [31]byte
 	streams              <-chan net.Conn
 	exited, videoArgsLog string
 }
@@ -110,6 +113,7 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 	}
 	t.Cleanup(func() { listener.Close() })
 	keys := make(chan []byte, 12)
+	touches := make(chan [31]byte, 1)
 	streams := make(chan net.Conn, 20)
 	opened := filepath.Join(dir, "opened")
 	t.Setenv("MIRROR_TEST_PORT", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
@@ -126,7 +130,9 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 				return
 			}
 			// One scrcpy H.264 access unit for the fixture decoder.
-			video.Write(append([]byte("h264"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 42))
+			video.Write(append([]byte("h264"),
+				0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, // session dimensions
+				0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 42))
 			streams <- video
 			for {
 				packet := make([]byte, 14)
@@ -137,6 +143,10 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 					var touch [31]byte
 					if _, err := io.ReadFull(control, touch[:]); err != nil {
 						break
+					}
+					select {
+					case touches <- touch:
+					default:
 					}
 					if touch[0] == 1 {
 						if err := os.WriteFile(opened, nil, 0600); err != nil {
@@ -235,7 +245,7 @@ esac
 `)
 	buildTestMirrorLibrary(t, dir)
 	t.Setenv("ADB", "")
-	return androidDeviceFixture{keys: keys, streams: streams, exited: exited, videoArgsLog: videoArgsLog}
+	return androidDeviceFixture{keys: keys, touches: touches, streams: streams, exited: exited, videoArgsLog: videoArgsLog}
 }
 
 func TestAndroidDevicePickerAndSession(t *testing.T) {
@@ -568,15 +578,8 @@ func TestAndroidDevicePickerAndSession(t *testing.T) {
 
 }
 
-func TestRelayedAndroidAppTabs(t *testing.T) {
-	device := startAndroidDeviceFixture(t)
-	t.Setenv("MIRROR_TEST_OTHER_VISIBLE", "false")
-	c, m, runtime, world := mountRuntimeWorldSize(t, 640, 700)
-	state, frame := launcherFrames(t, runtime, world)
-	host := store.Host{ID: "phone", Name: "My Phone", Protocol: store.Android, Address: "10.0.0.1:5555", Wireless: true}
-	if err := m.vault.SaveHost(host); err != nil {
-		t.Fatal(err)
-	}
+func startAndroidRelay(t *testing.T, service relay.Service) (string, string) {
+	t.Helper()
 	port, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -587,14 +590,106 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := relay.Listen(address, identity, relayService(m.vault, t.TempDir(), true))
+	server, err := relay.Listen(address, identity, service)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
+	return address, identity.Key()
+}
+
+func TestAndroidRelayVideoModes(t *testing.T) {
+	for _, mode := range []string{"H264", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			device := startAndroidDeviceFixture(t)
+			if mode == "H264" {
+				// The relay must work even without a local decoder.
+				t.Setenv("ONRDP_SCRCPY_LIBRARY", filepath.Join(filepath.Dir(os.Getenv("ONRDP_SCRCPY_LIBRARY")), "missing"))
+			}
+			host := store.Host{Protocol: store.Android, Address: "10.0.0.1:5555"}
+			address, key := startAndroidRelay(t, relay.Service{
+				Prepare: func(string) (func(context.Context, *relay.Conn), bool) {
+					return func(ctx context.Context, conn *relay.Conn) {
+						serveRelayDesktop(ctx, conn, host, "", store.Settings{})
+					}, true
+				},
+			})
+			peer, err := relay.NewPeer(address, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := peer.OpenDesktop(t.Context(), "phone", mode == "H264")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			timeout := time.AfterFunc(5*time.Second, conn.Close)
+			defer timeout.Stop()
+			receive := func() relay.Update {
+				t.Helper()
+				for {
+					var u relay.Update
+					if err := conn.ReceiveDesktop(&u); err != nil || u.State == "closed" {
+						t.Fatalf("receive video: %v %s", err, u.Error)
+					}
+					if u.Frame != nil || u.Video != nil {
+						return u
+					}
+				}
+			}
+			u := receive()
+			if mode == "legacy" {
+				if u.Frame == nil || u.Width != 2 || u.Height != 2 {
+					t.Fatal("legacy viewer did not receive a pixel frame")
+				}
+				return
+			}
+			if !bytes.Equal(u.Video, []byte{42}) {
+				t.Fatal("expected the original video packet")
+			}
+			video := <-device.streams
+			// Start a new orientation, send codec configuration, a key frame
+			// and an inter frame. No access unit may be skipped or overwritten.
+			_, err = video.Write([]byte{
+				0x80, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 2,
+				0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 7, 8,
+				0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5,
+				0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(receive().Video, []byte{7, 8, 5}) || !bytes.Equal(receive().Video, []byte{1}) {
+				t.Fatal("out-of-order or corrupted H.264 access units")
+			}
+			if err := conn.Send(relay.Input{Kind: "button", Down: true, X: 3, Y: 1}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case touch := <-device.touches:
+				if binary.BigEndian.Uint32(touch[9:]) != 3 || binary.BigEndian.Uint16(touch[17:]) != 4 || binary.BigEndian.Uint16(touch[19:]) != 2 {
+					t.Fatalf("incorrect touch after resize: %x", touch)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("touch did not reach device")
+			}
+		})
+	}
+}
+
+func TestRelayedAndroidAppTabs(t *testing.T) {
+	device := startAndroidDeviceFixture(t)
+	t.Setenv("MIRROR_TEST_OTHER_VISIBLE", "false")
+	c, m, runtime, world := mountRuntimeWorldSize(t, 640, 700)
+	state, frame := launcherFrames(t, runtime, world)
+	host := store.Host{ID: "phone", Name: "My Phone", Protocol: store.Android, Address: "10.0.0.1:5555", Wireless: true}
+	if err := m.vault.SaveHost(host); err != nil {
+		t.Fatal(err)
+	}
+	address, key := startAndroidRelay(t, relayService(m.vault, t.TempDir(), true))
 	m.click(c, "nav-relay")
 	m.input("relay-address", address)
-	m.input("relay-key", identity.Key())
+	m.input("relay-key", key)
 	m.click(c, "relay-connect")
 	wait := func(label string, ready func() bool) {
 		t.Helper()
@@ -618,13 +713,19 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 	}
 	waitDisplay := func(id int, after uint64) {
 		t.Helper()
-		wait("display "+strconv.Itoa(id), func() bool {
-			return m.relayTabs != nil && m.relayTabs.display == id && m.status.State == rdpclient.StateConnected && m.status.Generation > after
+		want := "display_id=" + strconv.Itoa(id) + " "
+		wait("scrcpy on display "+strconv.Itoa(id), func() bool {
+			if m.relayTabs == nil || m.relayTabs.display != id || m.status.State != rdpclient.StateConnected || m.status.Generation <= after {
+				return false
+			}
+			// The fixture can send a frame before the adb subprocess logs its arguments.
+			data, err := os.ReadFile(device.videoArgsLog)
+			if err != nil {
+				return false
+			}
+			log := strings.TrimSpace(string(data))
+			return strings.Contains(log[strings.LastIndexByte(log, '\n')+1:], want)
 		})
-		data, err := os.ReadFile(device.videoArgsLog)
-		if err != nil || !strings.Contains(string(data), "display_id="+strconv.Itoa(id)+" ") {
-			t.Fatalf("relay did not start scrcpy on display %d: %s (%v)", id, data, err)
-		}
 	}
 	m.client.(*relayDesktop).send(relay.Input{Kind: "android-focus"})
 	wait("focus on a static frame", func() bool {

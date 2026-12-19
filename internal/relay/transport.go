@@ -32,6 +32,12 @@ const (
 	handshakeTimeout = 10 * time.Second
 	writeTimeout     = 15 * time.Second
 	MaxPacket        = 2 << 20
+	// Only desktop clients opting in can receive binary records. JSON
+	// lengths never set the three high bits. Each record uses at most one flag.
+	hevcFlag = 1 << 29
+	tileFlag = 1 << 30
+	h264Flag = 1 << 31
+	maxVideo = 32 << 20
 )
 
 var (
@@ -55,6 +61,9 @@ type Catalog struct {
 }
 
 type request struct {
+	BinaryTiles   bool `json:",omitempty"`
+	HEVC          bool `json:",omitempty"`
+	H264          bool `json:",omitempty"`
 	JumpKeyPrompt bool `json:",omitempty"`
 	Token         [32]byte
 	HostID        string
@@ -66,6 +75,9 @@ type response struct {
 }
 
 type Conn struct {
+	binaryTiles   bool
+	hevc          bool
+	h264          bool
 	jumpKeyPrompt bool
 	raw           *quic.Conn
 	stream        *quic.Stream
@@ -81,6 +93,12 @@ func newConn(raw *quic.Conn, stream *quic.Stream) *Conn {
 // SupportsJumpKeyPrompt reports whether the requesting client can display the
 // forwarding server's identity and return a separate trust decision.
 func (c *Conn) SupportsJumpKeyPrompt() bool { return c.jumpKeyPrompt }
+
+func (c *Conn) SupportsBinaryTiles() bool { return c.binaryTiles }
+
+func (c *Conn) SupportsHEVC() bool { return c.hevc }
+
+func (c *Conn) SupportsH264() bool { return c.h264 }
 
 func (c *Conn) Close() {
 	_ = c.raw.CloseWithError(0, "")
@@ -112,12 +130,34 @@ func (c *Conn) Send(v any) error {
 	if len(data) > MaxPacket {
 		return errPacket
 	}
+	return c.write(binary.BigEndian.AppendUint32(nil, uint32(len(data))), data)
+}
+
+// SendH264 sends an access unit without JSON or base64 expansion.
+func (c *Conn) SendH264(generation uint64, data []byte) error {
+	return c.SendVideo(generation, data, false)
+}
+
+func (c *Conn) SendVideo(generation uint64, data []byte, hevc bool) error {
+	flag, enabled := uint32(h264Flag), c.h264
+	if hevc {
+		flag, enabled = hevcFlag, c.hevc
+	}
+	if !enabled || len(data) == 0 || len(data) > maxVideo {
+		return errPacket
+	}
+	var header [12]byte
+	binary.BigEndian.PutUint32(header[:], flag|uint32(len(data)))
+	binary.BigEndian.PutUint64(header[4:], generation)
+	return c.write(header[:], data)
+}
+
+func (c *Conn) write(header, data []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if err := c.stream.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
-	header := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
 	if _, err := c.writer.Write(header); err != nil {
 		return err
 	}
@@ -128,17 +168,58 @@ func (c *Conn) Send(v any) error {
 }
 
 func (c *Conn) Receive(v any, limit int) error {
+	return c.receive(v, limit, nil)
+}
+
+// ReceiveDesktop accepts normal updates from older relays and binary video
+// for codecs negotiated when opening this session.
+func (c *Conn) ReceiveDesktop(u *Update) error {
+	*u = Update{}
+	return c.receive(u, MaxPacket, u)
+}
+
+func (c *Conn) receive(v any, limit int, desktop *Update) error {
 	var header [4]byte
 	if _, err := io.ReadFull(c.reader, header[:]); err != nil {
 		return err
 	}
 	n := binary.BigEndian.Uint32(header[:])
+	if n&tileFlag != 0 {
+		if !c.binaryTiles || desktop == nil {
+			return errPacket
+		}
+		return c.receiveTile(desktop, n&^tileFlag)
+	}
+	if n&(h264Flag|hevcFlag) != 0 {
+		hevc := n&hevcFlag != 0
+		flag, enabled := uint32(h264Flag), c.h264
+		if hevc {
+			flag, enabled = hevcFlag, c.hevc
+		}
+		n &^= flag
+		if !enabled || desktop == nil || n == 0 || n > maxVideo {
+			return errPacket
+		}
+		var generation [8]byte
+		if _, err := io.ReadFull(c.reader, generation[:]); err != nil {
+			return err
+		}
+		desktop.WireBytes = uint64(n) + 12
+		desktop.Generation = binary.BigEndian.Uint64(generation[:])
+		desktop.HEVC = hevc
+		desktop.Video = make([]byte, n)
+		_, err := io.ReadFull(c.reader, desktop.Video)
+		return err
+	}
 	if n == 0 || n > uint32(limit) || n > MaxPacket {
 		return errPacket
 	}
 	data := make([]byte, n)
 	if _, err := io.ReadFull(c.reader, data); err != nil {
 		return err
+	}
+	if desktop != nil {
+		desktop.WireBytes = uint64(n) + 4
 	}
 	return json.Unmarshal(data, v)
 }
@@ -317,6 +398,9 @@ func (s *Server) handle(raw *quic.Conn, sessions chan struct{}, token [32]byte, 
 		return
 	}
 	_ = stream.SetReadDeadline(time.Time{})
+	c.binaryTiles = req.BinaryTiles
+	c.hevc = req.HEVC
+	c.h264 = req.H264
 	c.jumpKeyPrompt = req.JumpKeyPrompt
 	run(raw.Context(), c)
 }
@@ -335,7 +419,7 @@ func NewPeer(address, key string) (Peer, error) {
 }
 
 func (p Peer) List(ctx context.Context) (Catalog, error) {
-	conn, reply, err := p.open(ctx, "")
+	conn, reply, err := p.open(ctx, request{})
 	if conn != nil {
 		conn.Close()
 	}
@@ -343,10 +427,22 @@ func (p Peer) List(ctx context.Context) (Catalog, error) {
 }
 
 func (p Peer) Open(ctx context.Context, id string) (*Conn, error) {
-	if id == "" {
+	return p.openSession(ctx, request{HostID: id})
+}
+
+func (p Peer) OpenDesktop(ctx context.Context, id string, h264 bool) (*Conn, error) {
+	return p.OpenVideo(ctx, id, h264, false)
+}
+
+func (p Peer) OpenVideo(ctx context.Context, id string, h264, hevc bool) (*Conn, error) {
+	return p.openSession(ctx, request{HostID: id, H264: h264, HEVC: hevc, BinaryTiles: true})
+}
+
+func (p Peer) openSession(ctx context.Context, req request) (*Conn, error) {
+	if req.HostID == "" {
 		return nil, ErrHost
 	}
-	c, _, err := p.open(ctx, id)
+	c, _, err := p.open(ctx, req)
 	return c, err
 }
 
@@ -399,7 +495,7 @@ func (p Peer) dial(ctx context.Context) (*quic.Conn, error) {
 	return nil, ErrConnection
 }
 
-func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
+func (p Peer) open(ctx context.Context, req request) (*Conn, response, error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	raw, err := p.dial(ctx)
@@ -423,7 +519,8 @@ func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetReadDeadline(deadline)
 	var reply response
-	if err := conn.Send(request{Token: [32]byte(p.key[32:]), HostID: id, JumpKeyPrompt: true}); err != nil {
+	req.Token, req.JumpKeyPrompt = [32]byte(p.key[32:]), true
+	if err := conn.Send(req); err != nil {
 		return nil, reply, ErrConnection
 	}
 	if err := conn.Receive(&reply, MaxPacket); err != nil {
@@ -444,6 +541,9 @@ func (p Peer) open(ctx context.Context, id string) (*Conn, response, error) {
 		return nil, reply, ErrConnection
 	}
 	_ = stream.SetReadDeadline(time.Time{})
+	conn.binaryTiles = req.BinaryTiles
+	conn.hevc = req.HEVC
+	conn.h264 = req.H264
 	ok = true
 	return conn, reply, nil
 }

@@ -1,0 +1,98 @@
+diff --git a/src/client.rs b/src/client.rs
+index ea71ca4..19e7c36 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -2831,6 +2831,7 @@ struct ConnToken {
+ /// Login config handler for [`Client`].
+ #[derive(Default)]
+ pub struct LoginConfigHandler {
++    pub(crate) onrdp_video: Option<crate::onrdp_video::Video>,
+     id: String,
+     pub conn_type: ConnType,
+     pub is_terminal_admin: bool,
+@@ -3438,12 +3439,16 @@ impl LoginConfigHandler {
+     }
+ 
+     pub fn get_supported_decoding(&self) -> SupportedDecoding {
+-        Decoder::supported_decodings(
++        let mut supported = Decoder::supported_decodings(
+             Some(&self.id),
+             use_texture_render(),
+             self.adapter_luid,
+             &self.mark_unsupported,
+-        )
++        );
++        if let Some(video) = self.onrdp_video {
++            video.advertise(&mut supported);
++        }
++        supported
+     }
+ 
+     /// Parse the image quality option.
+@@ -3900,12 +3905,7 @@ impl LoginConfigHandler {
+     }
+ 
+     pub fn update_supported_decodings(&self) -> Message {
+-        let decoding = scrap::codec::Decoder::supported_decodings(
+-            Some(&self.id),
+-            use_texture_render(),
+-            self.adapter_luid,
+-            &self.mark_unsupported,
+-        );
++        let decoding = self.get_supported_decoding();
+         let mut misc = Misc::new();
+         misc.set_option(OptionMessage {
+             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
+@@ -3985,6 +3985,19 @@ pub enum MediaData {
+ 
+ pub type MediaSender = mpsc::Sender<MediaData>;
+ 
++pub(crate) fn onrdp_fallback<T: InvokeUiSession>(session: &Session<T>, display: i32) {
++    let update = {
++        let mut lc = session.lc.write().unwrap();
++        if lc.onrdp_video.take().is_none() {
++            return;
++        }
++        lc.mark_unsupported.extend([CodecFormat::H264, CodecFormat::H265]);
++        lc.update_supported_decodings()
++    };
++    session.send(Data::Message(update));
++    session.refresh_video(display);
++}
++
+ /// Start video thread.
+ ///
+ /// # Arguments
+@@ -4042,6 +4055,20 @@ pub fn start_video_thread<F, T>(
+                         let display = vf.display as usize;
+                         let start = std::time::Instant::now();
+                         let format = CodecFormat::from(&vf);
++                        // Never hold the login lock across the native callback.
++                        let video = session.lc.read().unwrap().onrdp_video;
++                        if let Some(ok) = video.and_then(|v| v.forward(&vf)) {
++                            video_handler = None;
++                            if ok {
++                                fps_calculate(
++                                    &mut skip_beginning, &fps, false, start.elapsed(),
++                                    &mut count, &mut duration,
++                                );
++                            } else {
++                                onrdp_fallback(&session, display as _);
++                            }
++                            continue;
++                        }
+                         if video_handler.is_none() {
+                             let mut handler = VideoHandler::new(format, display);
+                             let record_state = session.lc.read().unwrap().record_state;
+diff --git a/src/lib.rs b/src/lib.rs
+index f6e48a1..ccf1090 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14,6 +14,7 @@ mod server;
+ #[cfg(not(any(target_os = "ios")))]
+ pub use self::server::*;
+ mod client;
++mod onrdp_video;
+ mod lan;
+ #[cfg(not(any(target_os = "ios")))]
+ mod rendezvous_mediator;

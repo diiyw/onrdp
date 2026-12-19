@@ -40,10 +40,11 @@ EXPORT void onrdp_scrcpy_close(struct decoder *d) {
     free(d);
 }
 
-EXPORT struct decoder *onrdp_scrcpy_open(void) {
+// Optional ABI 2 extension. Keep the original H.264 entry point for Android.
+EXPORT struct decoder *onrdp_scrcpy_open_video(int hevc, int software) {
     struct decoder *d = calloc(1, sizeof(*d));
     if (!d) return NULL;
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    const AVCodec *codec = avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
     d->codec = avcodec_alloc_context3(codec);
     d->packet = av_packet_alloc();
     d->decoded = av_frame_alloc();
@@ -55,12 +56,16 @@ EXPORT struct decoder *onrdp_scrcpy_open(void) {
     d->codec->thread_count = 1;
     d->codec->max_pixels = 8192LL * 8192;
     // FFmpeg selects a software pixel format if the device cannot decode this stream.
-    av_hwdevice_ctx_create(&d->codec->hw_device_ctx, HW_TYPE, NULL, NULL, 0);
+    if (!software) av_hwdevice_ctx_create(&d->codec->hw_device_ctx, HW_TYPE, NULL, NULL, 0);
     d->codec->hwaccel_flags |= AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH;
     if (avcodec_open2(d->codec, codec, NULL) >= 0) return d;
 fail:
     onrdp_scrcpy_close(d);
     return NULL;
+}
+
+EXPORT struct decoder *onrdp_scrcpy_open(void) {
+    return onrdp_scrcpy_open_video(0, 0);
 }
 
 // One scrcpy media packet contains one access unit. Return 0 while buffering,

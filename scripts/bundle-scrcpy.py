@@ -55,20 +55,20 @@ def build_library(target):
 
     cc = os.environ.get("CC", "cc")
     options = ["--disable-all", "--disable-autodetect", "--disable-doc", "--enable-pic",
-               "--enable-avcodec", "--enable-swscale", "--enable-decoder=h264"]
+               "--enable-avcodec", "--enable-swscale", "--enable-decoder=h264,hevc"]
     link = ["-shared"]
     files = [ROOT / "native/scrcpy/decoder.c"]
     includes = []
     suffix = ".so"
     if target.startswith("linux"):
-        options += ["--enable-vaapi", "--enable-libdrm", "--enable-hwaccel=h264_vaapi"]
+        options += ["--enable-vaapi", "--enable-libdrm", "--enable-hwaccel=h264_vaapi,hevc_vaapi"]
         files.append(ROOT / "native/scrcpy/vaapi_shim.c")
         includes = shlex.split(subprocess.check_output(
             ["pkg-config", "--cflags", "libva-drm", "libdrm"], text=True))
         link += ["-s", "-Wl,--exclude-libs,ALL", "-Wl,-z,defs"]
     elif target.startswith("win"):
         suffix = ".dll"
-        options += ["--enable-d3d11va", "--enable-hwaccel=h264_d3d11va,h264_d3d11va2"]
+        options += ["--enable-d3d11va", "--enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2"]
         link += ["-s", "-static-libgcc"]
         if sys.platform != "win32" and not os.environ.get("MSYSTEM"):
             arch = "aarch64" if target == "winarm64" else "x86_64"
@@ -78,7 +78,7 @@ def build_library(target):
                         "--arch=" + arch, "--cross-prefix=" + prefix]
     else:
         suffix = ".dylib"
-        options += ["--enable-videotoolbox", "--enable-hwaccel=h264_videotoolbox"]
+        options += ["--enable-videotoolbox", "--enable-hwaccel=h264_videotoolbox,hevc_videotoolbox"]
         link = ["-dynamiclib", "-Wl,-S", "-Wl,-install_name,@rpath/libonrdp-scrcpy.dylib"]
         if sys.platform != "darwin":
             arch = target.split("-")[1]

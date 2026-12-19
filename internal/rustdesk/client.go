@@ -20,9 +20,12 @@ import (
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/scrcpy"
 )
 
 type Client struct {
+	forward   chan<- scrcpy.VideoPacket
+	videoMask uint32
 	wake      func()
 	network   Network
 	quality   VideoQuality
@@ -35,6 +38,7 @@ type Client struct {
 }
 
 type session struct {
+	video *sessionVideo
 	files *fileChannel
 
 	ctx    context.Context
@@ -56,12 +60,16 @@ type session struct {
 }
 
 type wireEvent struct {
-	text    string
-	display int
-	frame   bool
+	fallback bool
+	packet   *videoEvent
+	text     string
+	display  int
+	frame    bool
 }
 
 type event struct {
+	Speed               string
+	CodecFormat         string `json:"codec_format"`
 	Name                string
 	Type                string
 	Title               string
@@ -176,6 +184,10 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 	}
 	port, unregister := registerPort(s.receive)
 	defer unregister()
+	if core.video != nil {
+		stop := c.attachVideo(core, s, uint64(port))
+		defer stop()
+	}
 	core.start(port, core.bytes(s.id[:]), core.str(target))
 	deadline := time.NewTimer(45 * time.Second)
 	defer deadline.Stop()
@@ -195,6 +207,22 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 			s.events, s.inputs = nil, nil
 			s.mu.Unlock()
 			for _, e := range events {
+				if e.fallback {
+					core.fallback(&s.id[0], int32(currentDisplay))
+					continue
+				}
+				if e.packet != nil {
+					ok := e.display != currentDisplay
+					if e.display == currentDisplay && e.display < len(displays) {
+						ok = c.handleVideo(s, e.packet, e.display, displays[e.display])
+						if ok && c.Status().State == rdpclient.StateConnected {
+							deadline.Stop()
+							startupTimeout = nil
+						}
+					}
+					e.packet.result <- ok
+					continue
+				}
 				if e.frame {
 					if e.display == currentDisplay && e.display < len(displays) {
 						if c.readFrame(core, s, e.display, displays[e.display]) {
@@ -214,6 +242,18 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 					continue
 				}
 				switch msg.Name {
+				case "update_quality_status":
+					c.mu.Lock()
+					if c.active == s {
+						if msg.Speed != "" {
+							c.status.Speed = msg.Speed
+						}
+						if msg.CodecFormat != "" && (s.video == nil || !s.video.streaming) {
+							c.status.Codec = msg.CodecFormat
+						}
+					}
+					c.mu.Unlock()
+					c.notify()
 				case "peer_info", "sync_peer_info":
 					if !keyboardConfigured {
 						if err := s.configureKeyboard(core); err != nil {
@@ -375,10 +415,17 @@ func (c *Client) readFrame(core *core, s *session, index int, display displayGeo
 	}
 	s.originX, s.originY, s.width, s.height = display.X, display.Y, w, h
 	s.fresh = true
-	if c.status.State != rdpclient.StateConnected || c.status.Width != w || c.status.Height != h {
+	if (s.video != nil && s.video.streaming) || c.status.State != rdpclient.StateConnected || c.status.Width != w || c.status.Height != h {
 		c.status.Generation++
 	}
 	c.status.State, c.status.Width, c.status.Height = rdpclient.StateConnected, w, h
+	c.status.Decoder = ""
+	if s.video != nil {
+		if s.video.streaming {
+			c.status.Codec = ""
+		}
+		s.video.streaming = false
+	}
 	c.mu.Unlock()
 	c.notify()
 	return true
@@ -419,6 +466,9 @@ func (c *Client) Screenshot() *image.NRGBA {
 	pixels := c.displayed
 	if s.fresh {
 		pixels = s.pixels
+	}
+	if len(pixels) != s.width*s.height*4 || (c.forward != nil && s.video != nil && s.video.streaming) {
+		return nil
 	}
 	return &image.NRGBA{Pix: slices.Clone(pixels), Stride: s.width * 4, Rect: image.Rect(0, 0, s.width, s.height)}
 }

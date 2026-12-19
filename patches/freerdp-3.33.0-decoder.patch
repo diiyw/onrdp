@@ -1,0 +1,32 @@
+--- a/libfreerdp/codec/h264_ffmpeg.c
++++ b/libfreerdp/codec/h264_ffmpeg.c
+@@ -617,6 +617,16 @@
+ }
+ #endif
+ 
++/* OnRDP consumes this on the same thread as the synchronous surface command. */
++static _Thread_local const char* onrdp_decoder;
++FREERDP_API const char* onrdp_take_decoder(void);
++const char* onrdp_take_decoder(void)
++{
++	const char* name = onrdp_decoder;
++	onrdp_decoder = NULL;
++	return name;
++}
++
+ static int libavcodec_decompress(H264_CONTEXT* WINPR_RESTRICT h264,
+                                  const BYTE* WINPR_RESTRICT pSrcData, UINT32 SrcSize)
+ {
+@@ -785,6 +795,12 @@
+ 		iStride[1] = (UINT32)MAX(0, sys->videoFrame->linesize[1]);
+ 		iStride[2] = (UINT32)MAX(0, sys->videoFrame->linesize[2]);
+ 
++		onrdp_decoder = "software";
++#if defined(WITH_FFMPEG_HWACCEL)
++		if (sys->useHwDecoder && sys->hwctx && sys->hwVideoFrame &&
++		    sys->hwVideoFrame->format == sys->hw_pix_fmt)
++			onrdp_decoder = av_hwdevice_get_type_name(sys->type);
++#endif
+ 		h264->YUVWidth = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->width);
+ 		h264->YUVHeight = WINPR_ASSERTING_INT_CAST(UINT32, sys->videoFrame->height);
+ 		rc = 1;

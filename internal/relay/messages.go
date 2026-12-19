@@ -26,6 +26,7 @@ type JumpKey struct {
 }
 
 type Update struct {
+	WireBytes     uint64   `json:"-"`
 	JumpKey       *JumpKey `json:",omitempty"`
 	Fingerprint   string
 	State         string
@@ -33,6 +34,8 @@ type Update struct {
 	Width, Height int
 	Generation    uint64
 	Frame         *Frame
+	HEVC          bool   `json:"-"`
+	Video         []byte `json:"-"`
 	Clipboard     *string
 	Terminal      []byte
 	Challenge     *Challenge
@@ -62,6 +65,8 @@ type Frame struct {
 	X, Y, Width, Height int
 	Data                []byte
 	Compressed          bool
+	More                bool `json:"-"` // More tiles in the same desktop update.
+	JPEG                bool `json:"-"`
 }
 
 const (
@@ -73,4 +78,17 @@ const (
 
 func ValidSize(width, height int) bool {
 	return width > 0 && height > 0 && width <= MaxFrameDimension && height <= MaxFrameDimension && width*height <= MaxFramePixels
+}
+
+// PixelBytes returns zero for a tile outside the framebuffer or chunk limit.
+func (f *Frame) PixelBytes(w, h int) int {
+	if !ValidSize(w, h) || f.X < 0 || f.Y < 0 || f.Width <= 0 || f.Height <= 0 ||
+		f.Width > w || f.Height > h || f.X > w-f.Width || f.Y > h-f.Height {
+		return 0
+	}
+	n := f.Width * f.Height * 4
+	if n > FrameChunkBytes {
+		return 0
+	}
+	return n
 }

@@ -33,10 +33,10 @@
 #include <winpr/sysinfo.h>
 #include <winpr/clipboard.h>
 
-extern void goRDPFrame(uintptr_t, void*, int, int, int, int, int, int, int);
+extern void goRDPFrame(uintptr_t, void*, int, int, int, int, int, int, int, int, const char*);
 extern int goRDPDial(uintptr_t, char*, int);
 extern void goRDPReady(uintptr_t);
-extern int goRDPInput(uintptr_t, onrdp_context*);
+extern int goRDPInput(uintptr_t, onrdp_context*, uint64_t);
 extern void goRDPClipboard(uintptr_t, void*, int);
 
 struct onrdp_context {
@@ -55,6 +55,9 @@ struct onrdp_context {
     UINT64 next_layout;
     UINT32 sent_width, sent_height;
     BOOL disp_ready;
+    pcRdpgfxSurfaceCommand surface;
+    atomic_int codec;
+    _Atomic(const char*) decoder;
     char error[256];
 };
 
@@ -67,7 +70,7 @@ static void publish(onrdp_context* ctx, int x, int y, int width, int height) {
     rdpGdi* g = ctx->base.gdi;
     if (g && g->primary_buffer)
         goRDPFrame(ctx->handle, g->primary_buffer, g->width, g->height,
-                   g->stride, x, y, width, height);
+                   g->stride, x, y, width, height, atomic_load(&ctx->codec), atomic_load(&ctx->decoder));
 }
 static BOOL end_paint(rdpContext* base) {
     HGDI_RGN r = base->gdi->primary->hdc->hwnd->invalid;
@@ -209,13 +212,39 @@ done:
     LeaveCriticalSection(&ctx->disp_lock);
 }
 
+#ifdef __linux__
+// Only the packaged Linux FreeRDP reports the backend of a decoded frame.
+extern const char* onrdp_take_decoder(void) __attribute__((weak));
+#endif
+
+static UINT track_surface(RdpgfxClientContext* gfx, const RDPGFX_SURFACE_COMMAND* cmd) {
+    rdpGdi* gdi = gfx->custom;
+    onrdp_context* ctx = (onrdp_context*)gdi->context;
+    const char* backend = NULL;
+#ifdef __linux__
+    if (onrdp_take_decoder) onrdp_take_decoder();
+#endif
+    UINT rc = ctx->surface(gfx, cmd);
+    if (rc != CHANNEL_RC_OK) return rc;
+#ifdef __linux__
+    if (onrdp_take_decoder) backend = onrdp_take_decoder();
+#endif
+    atomic_store(&ctx->codec, cmd->codecId);
+    atomic_store(&ctx->decoder, backend);
+    return rc;
+}
+
 static UINT gfx_open(RdpgfxClientContext* gfx, BOOL* advertise, BOOL* frame_acks) {
     (void)frame_acks;
     onrdp_context* ctx = gfx->custom;
     rdpGdi* gdi = ctx->base.gdi;
     /* FreeRDP composites the decoded surfaces into the existing framebuffer
      * and invokes BeginPaint/EndPaint for the dirty regions. */
-    if (gdi_graphics_pipeline_init(gdi, gfx)) return CHANNEL_RC_OK;
+    if (gdi_graphics_pipeline_init(gdi, gfx)) {
+        ctx->surface = gfx->SurfaceCommand;
+        gfx->SurfaceCommand = track_surface;
+        return CHANNEL_RC_OK;
+    }
 
     /* An unsuccessful init may have allocated codecs before reaching the
      * graphics mutex. Skip capability advertisement and partial teardown. */
@@ -349,6 +378,8 @@ onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     onrdp_context* ctx = (onrdp_context*)instance->context;
     ctx->handle = handle;
     atomic_init(&ctx->cancelled, FALSE);
+    atomic_init(&ctx->codec, -1);
+    atomic_init(&ctx->decoder, NULL);
     InitializeCriticalSection(&ctx->clip_lock);
     InitializeCriticalSection(&ctx->disp_lock);
     ctx->input_event = CreateEvent(NULL, TRUE, FALSE, NULL);
@@ -425,7 +456,9 @@ int onrdp_run(onrdp_context* ctx) {
             /* Reset before draining input so an enqueue during the drain keeps
              * the wait signalled. Input never waits for the next 16 ms poll. */
             ResetEvent(ctx->input_event);
-            if (!goRDPInput(ctx->handle, ctx)) break;
+            UINT64 received = 0;
+            if (!freerdp_get_stats(ctx->base.rdp, &received, NULL, NULL, NULL)) received = 0;
+            if (!goRDPInput(ctx->handle, ctx, received)) break;
             HANDLE events[MAXIMUM_WAIT_OBJECTS];
             DWORD n = freerdp_get_event_handles(&ctx->base, events, MAXIMUM_WAIT_OBJECTS - 1);
             if (!n || n >= MAXIMUM_WAIT_OBJECTS) break;

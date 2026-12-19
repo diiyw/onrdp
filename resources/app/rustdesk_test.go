@@ -17,13 +17,6 @@ import (
 	"onrdp/internal/store"
 )
 
-type clipboardConfigClient struct {
-	remoteClient
-	config rdpclient.Config
-}
-
-func (c *clipboardConfigClient) Connect(config rdpclient.Config) { c.config = config }
-
 func TestRustDeskUsesGlobalClipboardSetting(t *testing.T) {
 	_, m, _, _ := mountRuntimeWithVault(t, 1024, 700, &module.Host{}, t.TempDir())
 	client := &clipboardConfigClient{remoteClient: m.client}

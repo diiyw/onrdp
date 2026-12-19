@@ -52,6 +52,10 @@ On first connection, verify the jump host's SHA-256 fingerprint. An SSH target h
 
 RDP uses TLS and Network Level Authentication (NLA). OnRDP currently skips server certificate verification. Connect only to trusted hosts on trusted networks.
 
+The Linux package includes FreeRDP with H.264 support. Select automatic graphics mode and balanced or high quality, then reconnect. When the server sends AVC420 or AVC444, FreeRDP tries VA-API decoding. Smooth quality and bitmap mode use traditional RDP graphics.
+
+Open connection information in the remote toolbar to see the current codec, decoder when known, displayed FPS and receive rate. For relayed sessions these describe the stream received by the viewer.
+
 ### Open an SSH terminal
 
 1. Select **SSH**, enter the server address, username and port (default `22`).
@@ -92,6 +96,8 @@ Stopping an operation leaves completed changes in place.
 
 OnRDP supports RFB 3.3, 3.7, and 3.8, keyboard and mouse input, and Latin-1 clipboard text. Standard VNC password authentication uses the first eight bytes of the password. VNC session traffic is unencrypted.
 
+Automatic VNC encoding requests Tight and ZRLE compression and also accepts Hextile, Raw and CopyRect. Direct VNC sessions decode on the CPU. You can prefer Raw on fast local networks.
+
 ### Connect with RustDesk
 
 1. Open RustDesk on the remote device to find its device ID and password.
@@ -101,6 +107,8 @@ OnRDP supports RFB 3.3, 3.7, and 3.8, keyboard and mouse input, and Latin-1 clip
 For a self-hosted setup, open **ID and relay servers (optional)** and enter your ID server (`hbbs`, default port `21116`) and the public key from `id_ed25519.pub`. To specify a relay server (`hbbr`, default port `21117`), enter the same address under **Settings → Network** in RustDesk on the remote device. After entering the ID server, you can use **Copy settings for the remote device** and import the configuration there. Select **Always use relay** to route this host's connections through the relay. [RustDesk self-hosted client configuration](https://rustdesk.com/docs/en/self-host/client-configuration/)
 
 RustDesk supports single-display streaming and keyboard and mouse control. RustDesk connections have been verified on Linux. Verification on macOS and Windows is pending. The RustDesk core on Apple silicon requires macOS 12.3 or later.
+
+Linux packages built with the extended core can receive H.264 and H.265 when the RustDesk peer offers them. The viewer tries VA-API first and falls back to software decoding. The active decoder appears in connection information.
 
 ### Mirror an Android device
 
@@ -133,6 +141,14 @@ RustDesk supports single-display streaming and keyboard and mouse control. RustD
 3. The sidebar shows the relay's saved hosts and groups. Double-click a host to open it in a tab on the current device. Use **Home** in the title bar to return to your local hosts.
 
 Upgrade OnRDP on both devices to use QUIC. Existing relay addresses and connection keys still work after the upgrade. The connection key grants access to the relay's full shared host list. OnRDP encrypts session data and uses the saved login credentials on the relay machine. In a relayed Android session, the local toolbar shows apps running on separate displays. Select an app tab to switch to it, or click the active Android host tab again to return to the built-in screen. Both devices need a version that supports relayed app tabs. Stopping the relay closes its sessions.
+
+For Android sessions, updated desktop clients with the bundled decoder receive the device's H.264 stream directly through the relay. The relay forwards each video packet as it arrives. Older QUIC clients and relays, or clients without a working decoder at startup, continue to use pixel updates. On slower connections, lower the video bitrate or frame rate in the Android host settings on the relay machine.
+
+For RustDesk, update both the OnRDP relay and the viewer. A relay with the extended core forwards negotiated H.264 or H.265 packets unchanged for decoding on the viewer. If decoding fails, the viewer requests a switch back to regular RustDesk frames and tile delivery.
+
+With both ends updated, Linux relays can encode sustained large changes in RDP and VNC desktops as H.264 using VA-API. This requires a working hardware encoder on the relay and an H.264 decoder on the viewer. The relay returns to tiles when the screen settles or video processing fails.
+
+Tile transfer for RDP, VNC and RustDesk processes input independently of video transmission. The relay skips unchanged blocks on screens up to 16,777,216 pixels. Small edits and flat colors use lossless encoding. Detailed images may use JPEG to reduce bandwidth, which can soften fine details. Older peers continue to use the existing lossless format.
 
 ## MCP
 

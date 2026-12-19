@@ -9,7 +9,7 @@ require (
 	github.com/ebitengine/purego v0.11.2
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/modelcontextprotocol/go-sdk v1.9.0
-	github.com/onix-engine/onix v0.16.0
+	github.com/onix-engine/onix v0.17.0
 	github.com/pkg/sftp v1.13.13
 	github.com/quic-go/quic-go v0.66.0
 	github.com/rivo/uniseg v0.4.7

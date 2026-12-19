@@ -21,6 +21,8 @@ const (
 	rfbRaw      int32 = 0
 	rfbCopyRect int32 = 1
 	rfbHextile  int32 = 5
+	rfbTight    int32 = 7
+	rfbZRLE     int32 = 16
 	rfbSize     int32 = -223
 
 	maxVNCText = 1 << 20
@@ -78,9 +80,9 @@ func (c *vncConnection) initialize(password string, preferRaw bool) (int, int, e
 	if _, err := c.Write(pixelFormat[:]); err != nil {
 		return 0, 0, err
 	}
-	encodings := []int32{rfbCopyRect, rfbHextile, rfbRaw, rfbSize}
+	encodings := []int32{rfbCopyRect, rfbTight, rfbZRLE, rfbHextile, rfbRaw, rfbSize}
 	if preferRaw {
-		encodings[1], encodings[2] = encodings[2], encodings[1]
+		encodings = []int32{rfbCopyRect, rfbRaw, rfbTight, rfbZRLE, rfbHextile, rfbSize}
 	}
 	message := binary.BigEndian.AppendUint16([]byte{2, 0}, uint16(len(encodings)))
 	for _, encoding := range encodings {
@@ -340,17 +342,24 @@ func (s *vncSession) readRectangle(r io.Reader, format vncPixelFormat, encoding 
 			return fmt.Errorf("VNC: CopyRect source exceeds framebuffer")
 		}
 		src, pixels, stride = from, s.frame.Pix, s.frame.Stride
-	case rfbRaw, rfbHextile:
+	case rfbRaw, rfbHextile, rfbTight, rfbZRLE:
 		size := stride * rect.Dy()
 		if cap(*scratch) < size {
 			*scratch = make([]byte, size)
 		}
 		pixels = (*scratch)[:size]
-		if encoding == rfbRaw {
-			if err := format.readPixels(r, pixels); err != nil {
-				return err
-			}
-		} else if err := format.readHextile(r, pixels, rect.Dx(), rect.Dy()); err != nil {
+		var err error
+		switch encoding {
+		case rfbRaw:
+			err = format.readPixels(r, pixels)
+		case rfbHextile:
+			err = format.readHextile(r, pixels, rect.Dx(), rect.Dy())
+		case rfbTight:
+			err = s.compression.tight(r, format, pixels, rect.Dx(), rect.Dy())
+		case rfbZRLE:
+			err = s.compression.zrle(r, format, pixels, rect.Dx(), rect.Dy())
+		}
+		if err != nil {
 			return err
 		}
 	default:
@@ -370,7 +379,7 @@ func (s *vncSession) readRectangle(r io.Reader, format vncPixelFormat, encoding 
 		to := s.frame.PixOffset(rect.Min.X, rect.Min.Y+y)
 		copy(s.frame.Pix[to:to+rect.Dx()*4], pixels[from:from+rect.Dx()*4])
 	}
-	s.changed(Rect{X: rect.Min.X, Y: rect.Min.Y, Width: rect.Dx(), Height: rect.Dy()})
+	s.changed(Rect{X: rect.Min.X, Y: rect.Min.Y, Width: rect.Dx(), Height: rect.Dy()}, encoding)
 	c.paintMu.Unlock()
 	return nil
 }

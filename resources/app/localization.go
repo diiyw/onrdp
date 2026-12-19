@@ -262,6 +262,7 @@ var textBindings = []struct{ id, attribute, key string }{
 	{"quality-custom", "", "自定义"},
 	{"rdp-graphics-label", "", "图形传输模式"},
 	{"rdp-graphics-auto", "", "自动"},
+	{"vnc-encoding-hextile", "", "自动"},
 	{"rdp-graphics-bitmap", "", "传统位图"},
 	{"rdp-effects-label", "", "桌面特效"},
 	{"rdp-effects-auto", "", "跟随画质"},

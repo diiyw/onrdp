@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"compress/flate"
 	"context"
 	"errors"
 	"os"
@@ -11,7 +9,9 @@ import (
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
+	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
+	"onrdp/internal/videoencoder"
 )
 
 func relayService(vault *store.Vault, keyDir string, desktop bool) relay.Service {
@@ -78,6 +78,7 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 	inputs := make(chan relay.Input, 64)
 	go readRelayInputs(ctx, conn, inputs, cancel)
 	var client remoteClient
+	var video, rustVideo chan scrcpy.VideoPacket
 	cfg := desktopConfig(h, settings)
 	trust := make(chan bool, 1)
 	cfg.Dial = relayJumpDialer(h.SSHJump, keyDir, conn, trust)
@@ -85,9 +86,18 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 	switch h.Protocol {
 	case store.RustDesk:
 		client = newRustDeskClient(wake, h.RustDeskNetwork, h.RustDeskQuality)
+		if source, ok := client.(interface {
+			ForwardVideo(chan<- scrcpy.VideoPacket, bool, bool)
+		}); ok && (conn.SupportsH264() || conn.SupportsHEVC()) {
+			rustVideo = make(chan scrcpy.VideoPacket)
+			source.ForwardVideo(rustVideo, conn.SupportsH264(), conn.SupportsHEVC())
+		}
 	case store.Android:
 		var err error
-		client, err = newRelayAndroid(h, wake, cfg.Clipboard)
+		if conn.SupportsH264() {
+			video = make(chan scrcpy.VideoPacket)
+		}
+		client, err = newRelayAndroid(h, wake, cfg.Clipboard, video)
 		if err != nil {
 			_ = sendRelayClosed(conn, err)
 			return
@@ -99,58 +109,141 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 	client.Connect(cfg)
 	wake()
 
-	ticker := time.NewTicker(time.Second / 30)
-	defer ticker.Stop()
-	writer := newRelayFrameWriter()
-	defer writer.compressor.Close()
 	android, _ := client.(*relayAndroid)
+	var fallback chan struct{}
+	if (h.Protocol == "" || h.Protocol == "rdp" || h.Protocol == store.VNC) && conn.SupportsH264() && conn.SupportsBinaryTiles() {
+		fallback = make(chan struct{}, 1)
+	}
+	handleInput := func(event relay.Input) {
+		if event.Kind == "video-fallback" && fallback != nil {
+			select {
+			case fallback <- struct{}{}:
+			default:
+			}
+			return
+		}
+		if event.Kind == "jump-trust" {
+			select {
+			case trust <- event.Down:
+			default:
+			}
+			return
+		}
+		applyRelayInput(client, event, cfg.Clipboard)
+	}
+
+	var tick <-chan time.Time
+	var updates <-chan struct{}
+	if android != nil {
+		// Display switches replace the Android session and must be serialized
+		// with video packets, toolbar polling and input.
+		ticker := time.NewTicker(time.Second / 30)
+		defer ticker.Stop()
+		tick = ticker.C
+	} else {
+		// These clients synchronize their own input. Slow frame compression or
+		// QUIC backpressure must not delay a key release or a mouse click.
+		updates = pending
+		done := make(chan struct{})
+		go func(events <-chan relay.Input) {
+			defer close(done)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case event := <-events:
+					handleInput(event)
+				}
+			}
+		}(inputs)
+		inputs = nil
+		defer func() { cancel(); <-done }()
+	}
+	var writer *relayFrameWriter
+	var idle *time.Timer
+	var idleDeadline <-chan time.Time
+	if video == nil {
+		writer = newRelayFrameWriter()
+		defer writer.compressor.Close()
+		if fallback != nil {
+			writer.motion = &relayMotion{open: videoencoder.Open, send: conn.SendH264}
+			defer writer.motion.stop()
+			idle = time.NewTimer(time.Second)
+			idle.Stop()
+			defer idle.Stop()
+		}
+	}
 	state := rdpclient.StateIdle
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case event := <-inputs:
-			if event.Kind == "jump-trust" {
-				select {
-				case trust <- event.Down:
-				default:
-				}
-				continue
+		case <-idleDeadline:
+			idleDeadline = nil
+			if err := writer.restoreTiles(conn.SendTile); err != nil {
+				return
 			}
-			applyRelayInput(client, event, cfg.Clipboard)
-		case now := <-ticker.C:
+			continue
+		case <-fallback:
+			idleDeadline = nil
+			writer.motion.disabled = true
+			if err := writer.restoreTiles(conn.SendTile); err != nil {
+				return
+			}
+			continue
+		case packet := <-rustVideo:
+			if err := conn.SendVideo(packet.Generation, packet.Data, packet.HEVC); err != nil {
+				return
+			}
+			continue
+		case packet := <-video:
+			// Send immediately, independent of the pixel update timer.
+			android.width, android.height = packet.Width, packet.Height
+			android.mirror.retries = 0
+			if err := conn.SendH264(android.generation, packet.Data); err != nil {
+				return
+			}
+			continue
+		case event := <-inputs:
+			handleInput(event)
+			continue
+		case <-updates:
+			// One pending signal coalesces all damage while a write is in flight.
+		case now := <-tick:
 			select {
 			case <-pending:
 			default:
-				if android == nil || !android.pollDue(now) {
+				if !android.pollDue(now) {
 					continue
 				}
 			}
-			if android != nil && android.subscribed {
-				if err := android.syncToolbar(conn); err != nil {
-					return
-				}
-			}
-			status := client.Status()
-			if status.State == rdpclient.StateClosed {
-				_ = sendRelayClosed(conn, status.Error)
+		}
+		if android != nil && android.subscribed {
+			if err := android.syncToolbar(conn); err != nil {
 				return
 			}
-			if status.State != state {
-				state = status.State
-				message := "connecting"
-				if state == rdpclient.StateConnected {
-					message = "connected"
-				}
-				if err := conn.Send(relay.Update{State: message}); err != nil {
-					return
-				}
+		}
+		status := client.Status()
+		if status.State == rdpclient.StateClosed {
+			_ = sendRelayClosed(conn, status.Error)
+			return
+		}
+		if status.State != state {
+			state = status.State
+			message := "connecting"
+			if state == rdpclient.StateConnected {
+				message = "connected"
 			}
-			if clipboard, ok := client.TakeClipboard(); ok && len(clipboard) <= relay.MaxTextBytes {
-				if err := conn.Send(relay.Update{Clipboard: &clipboard}); err != nil {
-					return
-				}
+			if err := conn.Send(relay.Update{State: message}); err != nil {
+				return
 			}
+		}
+		if clipboard, ok := client.TakeClipboard(); ok && len(clipboard) <= relay.MaxTextBytes {
+			if err := conn.Send(relay.Update{Clipboard: &clipboard}); err != nil {
+				return
+			}
+		}
+		if writer != nil {
 			regions, w, h, generation := client.Flush()
 			if len(regions) != 0 {
 				if !relay.ValidSize(w, h) {
@@ -160,10 +253,18 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 				if err := writer.send(conn, regions, w, h, generation); err != nil {
 					return
 				}
+				if writer.motion != nil && writer.motion.encoder != nil {
+					// Retire idle GPU surfaces and refresh desktop text even
+					// if the remote stops producing updates completely.
+					idle.Reset(time.Until(writer.motion.lastLarge.Add(2 * time.Second)))
+					idleDeadline = idle.C
+				} else {
+					idleDeadline = nil
+				}
 			}
-			if android != nil && android.subscribed && android.syncInputFocus(conn) != nil {
-				return
-			}
+		}
+		if android != nil && android.subscribed && android.syncInputFocus(conn) != nil {
+			return
 		}
 	}
 }
@@ -222,47 +323,15 @@ func applyRelayInput(client remoteClient, event relay.Input, clipboard bool) {
 		if android, ok := client.(*relayAndroid); ok {
 			android.toolbarInput(event)
 		}
+	case "video-fallback":
+		if source, ok := client.(interface{ DisableVideo() }); ok {
+			source.DisableVideo()
+		}
 	case "resize":
 		if relay.ValidSize(event.X, event.Y) {
 			client.ResizeDesktop(event.X, event.Y)
 		}
 	}
-}
-
-type relayFrameWriter struct {
-	compressed bytes.Buffer
-	compressor *flate.Writer
-}
-
-func newRelayFrameWriter() *relayFrameWriter {
-	writer := &relayFrameWriter{}
-	writer.compressor, _ = flate.NewWriter(&writer.compressed, flate.BestSpeed)
-	return writer
-}
-
-func (w *relayFrameWriter) send(conn *relay.Conn, regions []rdpclient.Region, width, height int, generation uint64) error {
-	update := relay.Update{Width: width, Height: height, Generation: generation}
-	for _, region := range regions {
-		stride := region.Width * 4
-		rows := relay.FrameChunkBytes / stride
-		for y := 0; y < region.Height; y += rows {
-			height := min(rows, region.Height-y)
-			data := region.Pixels[y*stride : (y+height)*stride]
-			w.compressed.Reset()
-			w.compressor.Reset(&w.compressed)
-			_, _ = w.compressor.Write(data)
-			_ = w.compressor.Close()
-			tile := relay.Frame{X: region.X, Y: region.Y + y, Width: region.Width, Height: height, Data: data}
-			if w.compressed.Len() < len(data) {
-				tile.Data, tile.Compressed = w.compressed.Bytes(), true
-			}
-			update.Frame = &tile
-			if err := conn.Send(update); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func sendRelayClosed(conn *relay.Conn, err error) error {

@@ -5,6 +5,7 @@ package rdpclient
 #cgo pkg-config: freerdp3 freerdp-client3 winpr3
 #include <stdlib.h>
 #include "native.h"
+#include <freerdp/channels/rdpgfx.h>
 void onrdp_init(void);
 */
 import "C"
@@ -388,7 +389,7 @@ func goRDPReady(handle C.uintptr_t) {
 }
 
 //export goRDPFrame
-func goRDPFrame(handle C.uintptr_t, buffer unsafe.Pointer, width, height, stride, x, y, w, h C.int) {
+func goRDPFrame(handle C.uintptr_t, buffer unsafe.Pointer, width, height, stride, x, y, w, h, codec C.int, backend *C.char) {
 	s := cgo.Handle(handle).Value().(*nativeSession)
 	fw, fh, sp := int(width), int(height), int(stride)
 	if buffer == nil || fw <= 0 || fh <= 0 || fw > 8192 || fh > 8192 || sp < fw*4 {
@@ -407,6 +408,28 @@ func goRDPFrame(handle C.uintptr_t, buffer unsafe.Pointer, width, height, stride
 		c.mu.Unlock()
 		c.paintMu.Unlock()
 		return
+	}
+	switch codec {
+	case -1:
+		c.codec = "RDP"
+	case C.RDPGFX_CODECID_AVC420:
+		c.codec = "H.264 AVC420"
+	case C.RDPGFX_CODECID_AVC444:
+		c.codec = "H.264 AVC444"
+	case C.RDPGFX_CODECID_AVC444v2:
+		c.codec = "H.264 AVC444v2"
+	case C.RDPGFX_CODECID_CAVIDEO:
+		c.codec = "RemoteFX"
+	case C.RDPGFX_CODECID_PLANAR:
+		c.codec = "Planar"
+	case C.RDPGFX_CODECID_CLEARCODEC:
+		c.codec = "ClearCodec"
+	default:
+		c.codec = "RDPGFX"
+	}
+	c.decoder = C.GoString(backend)
+	if c.decoder == "vaapi" {
+		c.decoder = "VA-API"
 	}
 	if s.width != fw || s.height != fh {
 		s.pixels = make([]byte, fw*fh*4)
@@ -434,8 +457,9 @@ func goRDPFrame(handle C.uintptr_t, buffer unsafe.Pointer, width, height, stride
 }
 
 //export goRDPInput
-func goRDPInput(handle C.uintptr_t, ctx *C.onrdp_context) C.int {
+func goRDPInput(handle C.uintptr_t, ctx *C.onrdp_context, received C.uint64_t) C.int {
 	s := cgo.Handle(handle).Value().(*nativeSession)
+	s.owner.received.Store(uint64(received))
 	select {
 	case <-s.ctx.Done():
 		return 0

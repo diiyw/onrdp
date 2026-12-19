@@ -36,16 +36,15 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 	if err := target.Video.Validate(); err != nil {
 		return err
 	}
-	core, err := t.load()
-	if err != nil {
-		return err
+	var decoder *Decoder
+	if target.ForwardH264 == nil {
+		d, err := t.openDecoder(false)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		decoder = d
 	}
-	defer core.unload()
-	decoder := core.open()
-	if decoder == 0 {
-		return fmt.Errorf("FFmpeg could not open the H.264 decoder")
-	}
-	defer core.close(decoder)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	startup, timeout := context.WithTimeout(ctx, 20*time.Second)
@@ -121,7 +120,7 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 	workers.Go(func() { s.receiveControl(control); cancel() })
 	workers.Go(func() { s.writeControl(ctx, control); cancel() })
 	workers.Go(func() { t.watchInputFocus(ctx, target, s) })
-	return s.readVideo(video, core, decoder)
+	return s.readVideo(ctx, video, decoder, target.ForwardH264)
 }
 
 func dialVideo(ctx context.Context, addr string) (net.Conn, error) {

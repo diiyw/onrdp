@@ -71,6 +71,8 @@ func (d *dartObject) boolean() bool {
 }
 
 type core struct {
+	fallback        func(*byte, int32)
+	video           func(*byte, uint64, uint32, uintptr) uint32
 	readDir         func(int64, *wireBytes, *wireBytes, bool)
 	mkdir           func(int64, *wireBytes, int32, *wireBytes, bool)
 	rename          func(int64, *wireBytes, int32, *wireBytes, *wireBytes, bool)
@@ -222,6 +224,14 @@ func loadCore() (*core, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		purego.RegisterFunc(target, addr)
+	}
+	// Upstream 1.5.3 only exports RGBA. The optional OnRDP extension
+	// accepts a per-session callback before the first login request.
+	if addr, err := symbol("onrdp_rustdesk_video_v1"); err == nil {
+		if fallback, err := symbol("onrdp_rustdesk_fallback_v1"); err == nil {
+			purego.RegisterFunc(&c.video, addr)
+			purego.RegisterFunc(&c.fallback, fallback)
+		}
 	}
 	// The core starts process-wide Rust workers. Keep its image loaded for the
 	// lifetime of the process, including if version negotiation fails.

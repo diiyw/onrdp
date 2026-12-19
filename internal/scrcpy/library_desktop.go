@@ -34,6 +34,9 @@ func (t Tools) load() (*library, error) {
 		}
 		purego.RegisterFunc(binding.fn, address)
 	}
+	if address, err := symbol("onrdp_scrcpy_open_video"); err == nil {
+		purego.RegisterFunc(&core.openVideo, address)
+	}
 	const abi = 2
 	if got := core.abi(); got != abi {
 		unload()

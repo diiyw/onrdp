@@ -23,7 +23,19 @@ type vncSession struct {
 	active  *vncConnection
 
 	// The receive worker owns writes. Flush reads under the owner's paintMu.
-	frame *image.RGBA
+	compression vncCompression
+	frame       *image.RGBA
+}
+
+type vncReader struct {
+	io.Reader
+	owner *Client
+}
+
+func (r vncReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	r.owner.received.Add(uint64(n))
+	return n, err
 }
 
 type vncConnection struct {
@@ -122,7 +134,7 @@ func (s *vncSession) attempt(cfg Config) (bool, error) {
 	defer stop()
 	defer socket.Close()
 	conn := &vncConnection{
-		Conn: socket, reader: bufio.NewReaderSize(socket, 32*1024),
+		Conn: socket, reader: bufio.NewReaderSize(vncReader{socket, s.owner}, 32*1024),
 		outgoing: make(chan []byte, 256), keys: make(map[Key]uint32), clipboard: cfg.Clipboard,
 		pixelFormat: vncFormatForQuality(cfg.Quality),
 		writerDone:  make(chan struct{}),
@@ -160,6 +172,7 @@ func (s *vncSession) attempt(cfg Config) (bool, error) {
 		<-conn.writerDone
 	}()
 	s.resizeFrame(width, height)
+	defer s.compression.close()
 	return true, s.receive(conn)
 }
 
@@ -232,10 +245,23 @@ func (s *vncSession) resizeFrame(width, height int) {
 	c.notify()
 }
 
-func (s *vncSession) changed(rect Rect) {
+func (s *vncSession) changed(rect Rect, encoding int32) {
 	c := s.owner
 	c.mu.Lock()
 	if c.rdp == s && !c.closed {
+		switch encoding {
+		case rfbRaw:
+			c.codec = "Raw"
+		case rfbCopyRect:
+			c.codec = "CopyRect"
+		case rfbHextile:
+			c.codec = "Hextile"
+		case rfbTight:
+			c.codec = "Tight"
+		case rfbZRLE:
+			c.codec = "ZRLE"
+		}
+		c.decoder = "software"
 		c.addDirtyLocked(rect)
 	}
 	c.mu.Unlock()

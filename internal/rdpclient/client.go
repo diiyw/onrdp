@@ -5,6 +5,7 @@ import (
 	"image"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // State is the lifecycle position of one connection. It is intentionally
@@ -68,6 +69,10 @@ type Region struct {
 
 // Snapshot is a copy of the connection status taken without blocking callbacks.
 type Snapshot struct {
+	Codec      string
+	Received   uint64 // Cumulative inbound protocol bytes for the current session.
+	Speed      string // Rate supplied by a native client that samples its own transport.
+	Decoder    string // Actual backend of the latest decoded frame, when known.
 	Error      error
 	Width      int
 	Height     int
@@ -78,24 +83,26 @@ type Snapshot struct {
 // Client owns one RDP or VNC session. Protocol workers publish state and
 // framebuffer changes through wake and the dirty list.
 type Client struct {
-	wake       func()
-	rdp        session
-	err        error
-	scratch    []byte
-	dirty      []Rect
-	dirtyStore [maxDirtyRects]Rect
-	regions    [maxDirtyRects]Region
-	pending    string
-	clipboard  func(string)
-	generation uint64
-	width      int
-	height     int
-	mu         sync.Mutex
-	paintMu    sync.Mutex // excludes protocol pixel writes while Flush reads
-	state      State
-	full       bool
-	closed     bool
-	hasPending bool
+	codec, decoder string
+	received       atomic.Uint64
+	wake           func()
+	rdp            session
+	err            error
+	scratch        []byte
+	dirty          []Rect
+	dirtyStore     [maxDirtyRects]Rect
+	regions        [maxDirtyRects]Region
+	pending        string
+	clipboard      func(string)
+	generation     uint64
+	width          int
+	height         int
+	mu             sync.Mutex
+	paintMu        sync.Mutex // excludes protocol pixel writes while Flush reads
+	state          State
+	full           bool
+	closed         bool
+	hasPending     bool
 }
 
 // session serializes input and copies framebuffer pixels while paintMu is held.
@@ -158,6 +165,8 @@ func (c *Client) Connect(cfg Config) {
 		c.mu.Unlock()
 		return
 	}
+	c.codec, c.decoder = "", ""
+	c.received.Store(0)
 	c.state = StateConnecting
 	c.err = nil
 	c.closed = false
@@ -291,7 +300,7 @@ func unionRect(a, b Rect) Rect {
 func (c *Client) Status() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Snapshot{State: c.state, Error: c.err, Width: c.width, Height: c.height, Generation: c.generation}
+	return Snapshot{Codec: c.codec, Decoder: c.decoder, Received: c.received.Load(), State: c.state, Error: c.err, Width: c.width, Height: c.height, Generation: c.generation}
 }
 
 // Close cancels connection, reconnect and input immediately. Native resources

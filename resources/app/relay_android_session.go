@@ -7,6 +7,7 @@ import (
 	"github.com/onix-engine/onix/input"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
+	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 )
 
@@ -25,11 +26,12 @@ type relayAndroid struct {
 	modifiers    map[input.KeyCode]bool
 }
 
-func newRelayAndroid(h store.Host, wake func(), clipboard bool) (remoteClient, error) {
+func newRelayAndroid(h store.Host, wake func(), clipboard bool, video chan<- scrcpy.VideoPacket) (remoteClient, error) {
 	mirror, err := newAndroidMirror(h)
 	if err != nil {
 		return nil, err
 	}
+	mirror.forwardH264 = video
 	mirror.startRun(clipboard, wake)
 	return &relayAndroid{mirrorRun: mirror.run, mirror: mirror, clipboard: clipboard, wake: wake,
 		sentApps: make(map[string]bool), modifiers: make(map[input.KeyCode]bool)}, nil
@@ -172,6 +174,10 @@ func (a *relayAndroid) Status() rdpclient.Snapshot {
 		return rdpclient.Snapshot{State: rdpclient.StateClosed, Error: err}
 	}
 	w, h := a.native.FrameSize()
+	if a.mirror.forwardH264 != nil {
+		// Only clamp input against a size already sent to the viewer.
+		w, h = a.width, a.height
+	}
 	if w == 0 || h == 0 {
 		return rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	}

@@ -28,6 +28,7 @@ import (
 )
 
 type connectionTab struct {
+	rates              desktopRates
 	files              *fileSession
 	jumpPrompt         *jumpKeyPrompt
 	detached           *fullscreenSession
@@ -319,6 +320,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			m.syncResolution()
 		}
 		m.updateSessionFrame(c)
+		m.updateDesktopRates(time.Now())
 		if m.status.State == rdpclient.StateClosed && m.mirror == nil {
 			m.closeFiles()
 		}
@@ -405,7 +407,7 @@ func (m *Mod) syncSession(c *module.Context) {
 			m.listDirty, m.dirty, m.revealTab = true, true, true
 		}
 	}
-	if status.Width != m.status.Width || status.Height != m.status.Height {
+	if status.Width != m.status.Width || status.Height != m.status.Height || status.Decoder != m.status.Decoder || status.Codec != m.status.Codec {
 		m.dirty = true
 	}
 	m.status = status
@@ -633,6 +635,9 @@ func (m *Mod) flushFrame() {
 }
 
 func (m *Mod) applySessionFrame(regions []rdpclient.Region, width, height int, generation uint64) {
+	if len(regions) > 0 {
+		m.rates.frames++
+	}
 	if m.frame.Apply(regions, width, height, generation) {
 		m.androidTap = image.Rectangle{}
 		m.node("rdp-frame").SetAttribute("src", m.frame.Source())
@@ -1167,13 +1172,23 @@ func (m *Mod) renderSession() {
 	if status.Error != nil {
 		m.text("rdp-error", i18n.ErrorText(m.language, status.Error))
 	}
-	if m.mirror != nil && m.mirror.decoder != "" {
-		decoder := m.tr("%s 硬件解码", m.mirror.decoder)
-		if m.mirror.decoder == "software" {
+	backend := status.Decoder
+	if m.mirror != nil {
+		backend = m.mirror.decoder
+	}
+	codec := status.Codec
+	if backend != "" {
+		decoder := m.tr("%s 硬件解码", backend)
+		if backend == "software" {
 			decoder = m.tr("软件解码")
 		}
-		m.text("rdp-size", fmt.Sprintf("%d × %d · %s", status.Width, status.Height, decoder))
+		if codec != "" {
+			codec += " · "
+		}
+		codec += decoder
 	}
+	m.text("rdp-codec", codec)
+	m.text("rdp-rate", m.rates.label)
 	m.class("rdp-frame", "rdp-frame")
 	connecting := status.State == rdpclient.StateConnecting
 	closed := status.State == rdpclient.StateClosed
