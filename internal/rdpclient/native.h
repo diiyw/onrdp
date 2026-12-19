@@ -2,6 +2,13 @@
 #define ONRDP_NATIVE_H
 #include <stdint.h>
 #include <stddef.h>
+
+/* Both native.c and the cgo preamble include WinPR headers. Let WinPR use
+ * MinGW's native TLS when the toolchain lacks C11 threads. */
+#if defined(__MINGW32__) && !defined(__STDC_NO_THREADS__) && !__has_include(<threads.h>)
+#define __STDC_NO_THREADS__ 1
+#endif
+
 typedef struct onrdp_context onrdp_context;
 onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     const char* user, const char* password, const char* domain,
