@@ -15,6 +15,7 @@ func (m *Mod) localize() {
 		preference = m.vault.Settings().Language
 	}
 	m.language = i18n.Resolve(preference, platform.SystemLocale())
+	m.renderToast()
 	m.node("shell").SetAttribute("lang", m.language)
 	for _, binding := range textBindings {
 		if binding.attribute == "" {
@@ -92,7 +93,7 @@ func (m *Mod) setLanguage(code string) {
 		m.toast(err)
 		return
 	}
-	m.hide("toast", true)
+	m.toastMessage = ""
 	m.localize()
 	m.settings()
 	m.renderLists()

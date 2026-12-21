@@ -31,7 +31,7 @@ import (
 )
 
 func TestDroppedAPKsInstallOnWindowDevice(t *testing.T) {
-	_, m, rt, _ := mountRuntimeWorldSizeWithHost(t, 900, 700, &module.Host{RequestRender: func() {}})
+	c, m, rt, _ := mountRuntimeWorldSizeWithHost(t, 900, 700, &module.Host{RequestRender: func() {}})
 	drop := func(path string) {
 		t.Helper()
 		if err := rt.HandleInput(scene.InputEvent{Kind: scene.InputEventFilesDropped, File: path}); err != nil {
@@ -62,13 +62,43 @@ case "$5" in *.APK) echo 'INSTALL_FAILED_TEST' >&2; exit 1 ;; esac
 	drop(filepath.Join(dir, "notes.txt"))
 	drop(good)
 	m.syncAndroidAPKs()
-	select {
-	case result := <-m.mirror.apkResult:
-		if !strings.Contains(result, "INSTALL_FAILED_TEST") || !strings.Contains(result, m.tr("已安装 %s", filepath.Base(good))) {
-			t.Fatalf("install results: %q", result)
+	if !m.toastUntil.IsZero() {
+		t.Fatal("installation progress should have no timeout")
+	}
+	root, err := c.Content().HTMLRoot(c.Content().Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	toast, ok := root.FindByID("toast")
+	if !ok {
+		t.Fatal("missing toast")
+	}
+	expireToast := func() {
+		t.Helper()
+		m.toastUntil = time.Now().Add(-time.Second)
+		if err := m.Update(c, module.Tick{Delta: .1}); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no install result after file drop")
+	}
+	m.showToast("temporary")
+	expireToast()
+	progress, _ := toast.Serialize()
+	if _, hidden := toast.Attribute("hidden"); hidden || !strings.Contains(progress, "正在安装") ||
+		!strings.Contains(progress, filepath.Base(good)) || strings.Contains(progress, "temporary") {
+		t.Fatalf("progress after a separate toast expired: %q", progress)
+	}
+	m.mirror.scans.Wait()
+	m.syncAndroidAPKs()
+	result, _ := toast.Serialize()
+	if _, hidden := toast.Attribute("hidden"); hidden || !m.toastUntil.After(time.Now()) || strings.Contains(result, "正在安装") {
+		t.Fatalf("expected a temporary result to replace progress: %q", result)
+	}
+	if !strings.Contains(result, "INSTALL_FAILED_TEST") || !strings.Contains(result, m.tr("已安装 %s", filepath.Base(good))) {
+		t.Fatalf("install results: %q", result)
+	}
+	expireToast()
+	if _, hidden := toast.Attribute("hidden"); !hidden {
+		t.Fatal("install result did not disappear")
 	}
 	got, err := os.ReadFile(log)
 	if err != nil || string(got) != bad+"\n"+good+"\n" {

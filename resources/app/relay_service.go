@@ -110,6 +110,8 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 	wake()
 
 	android, _ := client.(*relayAndroid)
+	selector, _ := client.(windowsSessionClient)
+	var sentPrompt uint64
 	var fallback chan struct{}
 	if (h.Protocol == "" || h.Protocol == "rdp" || h.Protocol == store.VNC) && conn.SupportsH264() && conn.SupportsBinaryTiles() {
 		fallback = make(chan struct{}, 1)
@@ -228,6 +230,18 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 			_ = sendRelayClosed(conn, status.Error)
 			return
 		}
+		if selector != nil {
+			if p := selector.WindowsSessions(); p != nil && p.ID != sentPrompt {
+				if !conn.SupportsWindowsSessions() {
+					_ = sendRelayClosed(conn, i18n.NewError("请更新观看端以选择 Windows 会话"))
+					return
+				}
+				if err := conn.Send(relay.Update{WindowsSessions: p}); err != nil {
+					return
+				}
+				sentPrompt = p.ID
+			}
+		}
 		if status.State != state {
 			state = status.State
 			message := "connecting"
@@ -286,6 +300,10 @@ func readRelayInputs(ctx context.Context, conn *relay.Conn, inputs chan<- relay.
 
 func applyRelayInput(client remoteClient, event relay.Input, clipboard bool) {
 	switch event.Kind {
+	case "windows-session":
+		if selector, ok := client.(windowsSessionClient); ok {
+			selector.SelectWindowsSession(event.PromptID, event.Text)
+		}
 	case "move", "button", "wheel":
 		status := client.Status()
 		if status.Width <= 0 || status.Height <= 0 {

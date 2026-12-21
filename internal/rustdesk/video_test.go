@@ -83,6 +83,27 @@ func rdVideo(t *testing.T, conn net.Conn, codec protowire.Number, key string) []
 	return data
 }
 
+func rdRead(t *testing.T, conn net.Conn) []byte {
+	t.Helper()
+	var header [4]byte
+	if _, err := io.ReadFull(conn, header[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(conn, header[1:1+(header[0]&3)]); err != nil {
+		t.Fatal(err)
+	}
+	n := binary.LittleEndian.Uint32(header[:]) >> 2
+	if n > 1<<20 {
+		t.Fatal("oversize control packet")
+	}
+	msg := make([]byte, n)
+	if _, err := io.ReadFull(conn, msg); err != nil {
+		t.Fatal(err)
+	}
+
+	return msg
+}
+
 // Inspect the actual login and renegotiation options sent on the wire.
 func rdCheckCodecs(t *testing.T, conn net.Conn, enabled bool) {
 	t.Helper()
@@ -91,22 +112,7 @@ func rdCheckCodecs(t *testing.T, conn net.Conn, enabled bool) {
 		path = []protowire.Number{19, 7, 10} // Misc.option.supported_decoding
 	}
 	for {
-		var header [4]byte
-		if _, err := io.ReadFull(conn, header[:1]); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.ReadFull(conn, header[1:1+(header[0]&3)]); err != nil {
-			t.Fatal(err)
-		}
-		n := binary.LittleEndian.Uint32(header[:]) >> 2
-		if n > 1<<20 {
-			t.Fatal("oversize control packet")
-		}
-		msg := make([]byte, n)
-		if _, err := io.ReadFull(conn, msg); err != nil {
-			t.Fatal(err)
-		}
-
+		msg := rdRead(t, conn)
 		for _, field := range path {
 			msg = rdChild(msg, field)
 		}

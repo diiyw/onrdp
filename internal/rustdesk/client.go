@@ -20,6 +20,7 @@ import (
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
+	"onrdp/internal/rustdesk/winsession"
 	"onrdp/internal/scrcpy"
 )
 
@@ -40,6 +41,9 @@ type Client struct {
 type session struct {
 	video *sessionVideo
 	files *fileChannel
+	// Protected by Client.mu. Each prompt gets a separate, buffered reply.
+	prompt *winsession.Prompt
+	answer chan winsession.Session
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -76,6 +80,7 @@ type event struct {
 	Text                string
 	Displays            string
 	CurrentDisplay      string `json:"current_display"`
+	WindowsSessions     string `json:"windows_sessions"`
 	Display             string
 	X, Y, Width, Height string
 }
@@ -195,10 +200,24 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 	var displays []displayGeometry
 	currentDisplay := 0
 	keyboardConfigured := false
+	var answer <-chan winsession.Session
+	var switching bool
 	for {
 		select {
 		case <-s.ctx.Done():
 			return nil
+		case choice := <-answer:
+			answer = nil
+			if choice.SID == "" {
+				return nil
+			}
+			if err := s.selectWindowsSession(core, choice.SID); err != nil {
+				return err
+			}
+			s.files.selected.Store(&choice)
+			switching = true
+			deadline.Reset(45 * time.Second)
+			startupTimeout = deadline.C
 		case <-startupTimeout:
 			return i18n.NewError("RustDesk 连接超时")
 		case <-s.signal:
@@ -242,6 +261,18 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 					continue
 				}
 				switch msg.Name {
+				case "set_multiple_windows_session":
+					if core.selectSession == nil {
+						return i18n.NewError("请更新 RustDesk 核心库以选择 Windows 会话")
+					}
+					prompt, err := winsession.Parse(msg.WindowsSessions)
+					if err != nil {
+						return err
+					}
+					// Keep consuming close/error events while the user chooses.
+					deadline.Stop()
+					startupTimeout = nil
+					answer = c.askWindowsSession(s, prompt)
 				case "update_quality_status":
 					c.mu.Lock()
 					if c.active == s {
@@ -279,6 +310,15 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 						currentDisplay = index
 					}
 				case "msgbox":
+					// Windows may restart its RustDesk worker on another desktop.
+					// Reuse the core session so it retains the selected SID.
+					if switching && startupTimeout != nil && core.reconnect != nil && isSessionSwitchReset(msg) {
+						switching = false
+						if err := s.reconnectWindowsSession(core); err != nil {
+							return err
+						}
+						continue
+					}
 					switch msg.Type {
 					case "input-password", "re-input-password":
 						return i18n.NewError("请在主机设置中填写正确的 RustDesk 密码")
@@ -286,7 +326,7 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 						deadline.Reset(60 * time.Second)
 					case "input-2fa":
 						return i18n.NewError("此 RustDesk 主机要求双重认证")
-					case "error":
+					case "error", "relay-hint", "relay-hint2":
 						if msg.Text == "" {
 							msg.Text = msg.Title
 						}

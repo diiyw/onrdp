@@ -91,6 +91,8 @@ type core struct {
 	start            func(int64, *wireBytes, *wireBytes)
 	close            func(int64, *wireBytes)
 	toggle           func(int64, *wireBytes, *wireBytes)
+	selectSession    func(int64, *wireBytes, *wireBytes)
+	reconnect        func(int64, *wireBytes, bool)
 	getToggle        func(*wireBytes, *wireBytes) *dartObject
 	setQuality       func(int64, *wireBytes, *wireBytes)
 	setCustomQuality func(int64, *wireBytes, int32)
@@ -224,6 +226,14 @@ func loadCore() (*core, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		purego.RegisterFunc(target, addr)
+	}
+	// Older OnRDP Linux cores lacked this upstream export. Keep single-session
+	// connections working and report the missing capability only on demand.
+	if addr, err := symbol("wire_session_send_selected_session_id"); err == nil {
+		purego.RegisterFunc(&c.selectSession, addr)
+	}
+	if addr, err := symbol("wire_session_reconnect"); err == nil {
+		purego.RegisterFunc(&c.reconnect, addr)
 	}
 	// Upstream 1.5.3 only exports RGBA. The optional OnRDP extension
 	// accepts a per-session callback before the first login request.

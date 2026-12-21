@@ -1,6 +1,10 @@
 package relay
 
-import "image"
+import (
+	"image"
+
+	"onrdp/internal/rustdesk/winsession"
+)
 
 // Input carries either a graphical input event or an SSH terminal event.
 type Input struct {
@@ -11,8 +15,9 @@ type Input struct {
 	Text                               string
 	Data                               []byte
 	Answers                            []string
-	DisplayID                          int `json:",omitempty"`
-	TaskID                             int `json:",omitempty"`
+	DisplayID                          int    `json:",omitempty"`
+	TaskID                             int    `json:",omitempty"`
+	PromptID                           uint64 `json:",omitempty"`
 }
 
 type Challenge struct {
@@ -26,22 +31,23 @@ type JumpKey struct {
 }
 
 type Update struct {
-	WireBytes     uint64   `json:"-"`
-	JumpKey       *JumpKey `json:",omitempty"`
-	Fingerprint   string
-	State         string
-	Error         string
-	Width, Height int
-	Generation    uint64
-	Frame         *Frame
-	HEVC          bool   `json:"-"`
-	Video         []byte `json:"-"`
-	Clipboard     *string
-	Terminal      []byte
-	Challenge     *Challenge
-	AndroidFocus  *image.Rectangle `json:",omitempty"`
-	AndroidTabs   *AndroidTabs     `json:",omitempty"`
-	AndroidApp    *AndroidApp      `json:",omitempty"`
+	WireBytes       uint64             `json:"-"`
+	JumpKey         *JumpKey           `json:",omitempty"`
+	WindowsSessions *winsession.Prompt `json:",omitempty"`
+	Fingerprint     string
+	State           string
+	Error           string
+	Width, Height   int
+	Generation      uint64
+	Frame           *Frame
+	HEVC            bool   `json:"-"`
+	Video           []byte `json:"-"`
+	Clipboard       *string
+	Terminal        []byte
+	Challenge       *Challenge
+	AndroidFocus    *image.Rectangle `json:",omitempty"`
+	AndroidTabs     *AndroidTabs     `json:",omitempty"`
+	AndroidApp      *AndroidApp      `json:",omitempty"`
 }
 
 type AndroidTabs struct {

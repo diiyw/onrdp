@@ -162,6 +162,7 @@ type androidMirror struct {
 	cancelDetails context.CancelFunc
 	retryDetails  map[string]time.Time
 	apkQueue      []string
+	apkNames      string
 	apkResult     chan string
 	cancelAPK     context.CancelFunc
 	pixels        []byte
@@ -218,6 +219,7 @@ func (m *Mod) finishAndroid(err error) {
 		m.closeFiles()
 		m.mirror.close()
 		m.mirror = nil
+		m.renderToast()
 	}
 	m.dirty = true
 }

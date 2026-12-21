@@ -14,10 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onrdp/internal/i18n"
 	"onrdp/internal/remotefs"
+	"onrdp/internal/rustdesk/winsession"
 )
 
 // RustDesk authenticates file transfers separately from screen sharing. Keep
@@ -33,6 +35,7 @@ type fileChannel struct {
 	home           string
 	windows        bool
 	nextID         int32
+	selected       atomic.Pointer[winsession.Session]
 }
 
 func (c *Client) Files() remotefs.FileRunner {
@@ -154,6 +157,7 @@ func (b fileRequest) connect() error {
 type fileEvent struct {
 	Name, Type, Text, Title, Platform, Value, ID, Err, File string
 	Finished                                                string `json:"finished_size"`
+	WindowsSessions                                         string `json:"windows_sessions"`
 }
 
 func (b fileRequest) next() (fileEvent, error) {
@@ -188,6 +192,14 @@ func (b fileRequest) next() (fileEvent, error) {
 			return e, err
 		}
 		switch e.Name {
+		case "set_multiple_windows_session":
+			sid, err := b.fileSessionID(e.WindowsSessions)
+			if err != nil {
+				return e, err
+			}
+			if err := s.selectWindowsSession(b.core, sid); err != nil {
+				return e, err
+			}
 		case "msgbox":
 			switch e.Type {
 			case "input-password", "re-input-password":
@@ -205,6 +217,20 @@ func (b fileRequest) next() (fileEvent, error) {
 			return e, nil
 		}
 	}
+}
+
+// Never silently follow a recycled SID into another user's files.
+func (f *fileChannel) fileSessionID(raw string) (string, error) {
+	p, err := winsession.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if selected := f.selected.Load(); selected != nil {
+		if current, ok := p.Find(selected.SID); ok && current == *selected {
+			return selected.SID, nil
+		}
+	}
+	return "", i18n.NewError("Windows 会话已变化，请重新连接桌面后再打开文件")
 }
 
 func (f *fileChannel) uiPath(p string) string {

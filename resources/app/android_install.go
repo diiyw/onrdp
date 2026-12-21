@@ -20,6 +20,7 @@ func (m *Mod) syncAndroidAPKs() {
 	select {
 	case message := <-mirror.apkResult:
 		mirror.apkResult, mirror.cancelAPK = nil, nil
+		mirror.apkNames = ""
 		m.showToast(message)
 	default:
 	}
@@ -32,15 +33,20 @@ func (m *Mod) syncAndroidAPKs() {
 	result := make(chan string, 1)
 	mirror.apkResult, mirror.cancelAPK = result, cancel
 	language, wake := m.language, m.target.wake
-	m.showToast(m.tr("正在安装 %s…", filepath.Base(paths[0])))
+	names := make([]string, len(paths))
+	for i, path := range paths {
+		names[i] = filepath.Base(path)
+	}
+	mirror.apkNames = strings.Join(names, ", ")
+	m.renderToast()
 	mirror.scans.Go(func() {
 		defer cancel()
 		var messages []string
-		for _, path := range paths {
+		for i, path := range paths {
 			if ctx.Err() != nil {
 				return
 			}
-			name := filepath.Base(path)
+			name := names[i]
 			if err := mirror.tools.InstallAPK(ctx, mirror.host.Address, path); err != nil {
 				messages = append(messages, i18n.Text(language, "安装 %s 失败：%s", name, i18n.ErrorText(language, err)))
 			} else {

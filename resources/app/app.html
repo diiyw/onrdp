@@ -226,7 +226,7 @@ h3{font-size:14px}
 .rdp-dot.live{background:#315bd1}
 .rdp-dot.closed{background:#a94a42}
 .rdp-keys{justify-content:center;padding-top:5px;margin-top:5px;border-top:1px solid #d9dade}
-.rdp-info{width:100%;padding:10px 8px 6px;margin-top:5px;border-top:1px solid #d9dade;pointer-events:none}
+.rdp-info{width:100%;padding:10px 8px 6px;margin-top:5px;pointer-events:none}
 .rdp-info h2{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rdp-info p{font-size:11px;color:#565b68;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
 .rdp-status{display:flex;justify-content:space-between;gap:8px;margin-top:7px;font-size:11px;color:#565b68}
@@ -239,7 +239,10 @@ h3{font-size:14px}
 .modal-card{position:relative;width:100%;max-width:420px;background:#ffffff;border:1px solid #a8abb3;border-radius:11px;padding:20px}
 .modal[data-kind="ssh-trust"] .modal-card,.modal[data-kind="jump-trust"] .modal-card{max-width:540px}
 .modal[data-kind="ssh-trust"] p,.modal[data-kind="jump-trust"] p{overflow-wrap:anywhere}
-.modal[data-kind="ssh-auth"] .modal-card,.modal[data-kind="remote-files"] .modal-card{max-height:100%;overflow-y:auto}
+.modal[data-kind="ssh-auth"] .modal-card,.modal[data-kind="remote-files"] .modal-card,.modal[data-kind="windows-session"] .modal-card{max-height:100%;overflow-y:auto}
+#confirm-windows-list{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.windows-session{width:100%;min-height:40px;justify-content:space-between;flex-shrink:0}
+.windows-session .mono{flex-shrink:0;font-size:12px;opacity:.8}
 .modal[data-kind="ssh-auth"] p,.ssh-auth-answer label{overflow-wrap:anywhere}
 .ssh-auth-answer{margin-top:12px}
 .ssh-auth-answer input{height:36px;padding:0 10px}
@@ -301,7 +304,6 @@ h3{font-size:14px}
 :where([data-theme="dark"]) .rdp-dot.live{background:#8faaff}
 :where([data-theme="dark"]) .rdp-dot.closed{background:#df948c}
 :where([data-theme="dark"]) .rdp-keys{border-top-color:#3c3c42}
-:where([data-theme="dark"]) .rdp-info{border-top-color:#3c3c42}
 :where([data-theme="dark"]) .rdp-info p{color:#acacb6}
 :where([data-theme="dark"]) .rdp-status{color:#acacb6}
 :where([data-theme="dark"]) .rdp-tooltip{background:#e5e6ed;color:#23242a}
@@ -735,10 +737,12 @@ h3{font-size:14px}
 <div id="confirm-modal" class="modal" hidden><div class="modal-backdrop" aria-hidden="true"></div><div id="confirm-card" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><h2 id="confirm-title">确认操作</h2><p id="confirm-description"></p>
  <div id="confirm-file" class="ssh-auth-answer" hidden><input id="confirm-file-name" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
  <div id="confirm-ssh" hidden><p id="confirm-ssh-endpoint" class="mono"></p><div id="confirm-ssh-prompts"></div></div>
+ <div id="confirm-windows-list" hidden></div>
  <div class="modal-actions"><button id="confirm-ssh-fill" hidden>填入验证码</button><button id="confirm-cancel">取消</button><button id="confirm-ok" class="danger">确认</button></div></div></div>
 <div id="toast" class="toast" role="status" hidden></div><div id="fatal" class="fatal" hidden><h2 id="l10n-40b">无法打开安全存储</h2><p id="fatal-message"></p></div>
 <div hidden><button id="language-template" class="language-option" aria-pressed="false"><span id="language-name"></span><span id="language-mark" aria-hidden="true"></span></button>
 <div id="ssh-answer-template" class="ssh-auth-answer"><label id="ssh-answer-label"></label><input id="ssh-answer-field" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+<button id="windows-session-template" class="windows-session" type="button"><span class="nav-label" id="windows-session-name"></span><span class="mono" id="windows-session-number"></span></button>
 <button id="form-picker-option-template" class="form-picker-option" type="button"></button>
 <button id="sftp-row-template" class="sftp-row" type="button"><span id="sftp-check" class="check-box" aria-hidden="true" hidden><span>✓</span></span><img id="sftp-folder" src="icons/folder.svg" alt=""><span id="sftp-name" class="nav-label"></span><span id="sftp-size" class="sftp-note"></span></button>
 <button id="picker-item-template" role="menuitem"><span id="picker-label" class="nav-label"></span><img class="icon-light" src="icons/chevron.svg" alt=""><img class="icon-dark" src="icons/chevron-dark.svg" alt=""></button>

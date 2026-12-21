@@ -15,6 +15,7 @@ import (
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
+	"onrdp/internal/rustdesk/winsession"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 )
@@ -39,6 +40,7 @@ type relayDesktop struct {
 	hasClipboard bool
 	focus        image.Rectangle
 	android      *androidTabList // immutable once published to the UI thread
+	prompt       *winsession.Prompt
 }
 
 func openRelayDesktop(h *relayHost, wake func(), prompt *jumpKeyPrompt) *relayDesktop {
@@ -60,6 +62,7 @@ func (d *relayDesktop) run(peer relay.Peer, id string, protocol string, prompt *
 	}
 	d.mu.Lock()
 	d.status.State, d.status.Error = rdpclient.StateClosed, err
+	d.prompt = nil
 	d.mu.Unlock()
 	d.wake()
 }
@@ -129,6 +132,9 @@ func (d *relayDesktop) receive(peer relay.Peer, id string, protocol string, prom
 		}
 		if update.JumpKey != nil {
 			prompt.publish(*update.JumpKey, func(ok bool) { d.send(relay.Input{Kind: "jump-trust", Down: ok}) })
+		}
+		if update.WindowsSessions != nil && protocol != store.RustDesk {
+			return relay.ErrConnection
 		}
 		if err := d.apply(update); err != nil {
 			return err
@@ -203,6 +209,12 @@ func (d *relayDesktop) apply(update relay.Update) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if p := update.WindowsSessions; p != nil {
+		if !p.Valid() {
+			return relay.ErrConnection
+		}
+		d.prompt = p
+	}
 	if tabs := update.AndroidTabs; tabs != nil {
 		next := &androidTabList{display: tabs.Active, errorText: tabs.Error}
 		if d.android != nil {
@@ -382,6 +394,27 @@ func (d *relayDesktop) FlushInto(display *rdpclient.DisplayBuffer) ([]rdpclient.
 
 func (d *relayDesktop) Close()                   { d.cancel() }
 func (d *relayDesktop) Connect(rdpclient.Config) {}
+
+func (d *relayDesktop) WindowsSessions() *winsession.Prompt {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.prompt
+}
+
+func (d *relayDesktop) SelectWindowsSession(id uint64, sid string) {
+	d.mu.Lock()
+	if d.prompt == nil || d.prompt.ID != id {
+		d.mu.Unlock()
+		return
+	}
+	if _, ok := d.prompt.Find(sid); !ok && sid != "" {
+		d.mu.Unlock()
+		return
+	}
+	d.prompt = nil
+	d.mu.Unlock()
+	d.send(relay.Input{Kind: "windows-session", PromptID: id, Text: sid})
+}
 
 func (d *relayDesktop) send(event relay.Input) {
 	if d.ctx.Err() != nil {

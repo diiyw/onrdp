@@ -161,6 +161,7 @@ func (m *Mod) useTab(tab *connectionTab) {
 		old.hideFrame()
 	}
 	m.connectionTab = tab
+	m.renderToast()
 	tab.frame.previous = m.library.frame.previous
 	if m.images != nil {
 		m.images.Provider = tab.frame

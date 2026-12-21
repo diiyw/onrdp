@@ -22,6 +22,7 @@ import (
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/remotefs"
 	"onrdp/internal/rustdesk"
+	"onrdp/internal/rustdesk/winsession"
 	"onrdp/internal/scrcpy"
 	"onrdp/internal/store"
 	"onrdp/internal/update"
@@ -67,6 +68,7 @@ type Mod struct {
 	groupEdit             *groupEditor
 	hostDrag              hostDrag
 	images                *htmlui.Images
+	toastMessage          string
 	toastUntil            time.Time
 	fields                map[string]string
 	pendingHostFields     map[string]struct{}
@@ -76,6 +78,7 @@ type Mod struct {
 	host                  *module.Host
 	confirm               string
 	shownJumpKey          *jumpKeyRequest
+	shownWindowsSessions  *winsession.Prompt
 	jumpEnabled           bool
 	language              string
 	query                 string
@@ -329,6 +332,7 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 		}
 	}
 	m.syncJumpPrompt()
+	m.syncWindowsSessions(c)
 	m.syncSSHAuthDialog(c)
 	m.syncRemoteFileDialog(c)
 	m.syncRemoteFileRename(c)
@@ -360,8 +364,9 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 			m.settings()
 		}
 		if !m.toastUntil.IsZero() && time.Now().After(m.toastUntil) {
-			m.hide("toast", true)
+			m.toastMessage = ""
 			m.toastUntil = time.Time{}
+			m.renderToast()
 			m.dirty = true
 		}
 	}
@@ -506,9 +511,22 @@ func (m *Mod) toast(err error) {
 }
 
 func (m *Mod) showToast(message string) {
-	m.text("toast", message)
-	m.hide("toast", false)
+	m.toastMessage = message
 	m.toastUntil = time.Now().Add(4 * time.Second)
+	m.renderToast()
+}
+
+func (m *Mod) renderToast() {
+	message := m.toastMessage
+	if m.mirror != nil && m.mirror.apkNames != "" {
+		progress := m.tr("正在安装 %s…", m.mirror.apkNames)
+		if message != "" {
+			progress += "\n" + message
+		}
+		message = progress
+	}
+	m.text("toast", message)
+	m.hide("toast", message == "")
 }
 
 func (m *Mod) findHost(id string) (store.Host, bool) {
@@ -1902,6 +1920,8 @@ func (m *Mod) click(c *module.Context, id string) {
 	}
 	if prefix, value, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
+		case "confirm-windows":
+			m.chooseWindowsSession(value)
 		case "group":
 			m.toggleHostGroup(value)
 		case "rename-group":
@@ -2144,6 +2164,10 @@ func (m *Mod) click(c *module.Context, id string) {
 	case "rdp-reconnect", "rdp-overlay-retry":
 		m.retryConnection()
 	case "confirm-cancel":
+		if m.confirm == "windows-session" {
+			m.finishWindowsSession("")
+			return
+		}
 		if m.fileDialog != nil {
 			m.finishRemoteFileDialog(false)
 			return
@@ -2162,6 +2186,9 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.hide("confirm-modal", true)
 		m.confirm = ""
 	case "confirm-ok":
+		if m.confirm == "windows-session" {
+			return
+		}
 		if m.fileDialog != nil {
 			m.finishRemoteFileDialog(true)
 		} else if m.confirm == "ssh-auth" {

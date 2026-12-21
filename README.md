@@ -103,6 +103,7 @@ Automatic VNC encoding requests Tight and ZRLE compression and also accepts Hext
 1. Open RustDesk on the remote device to find its device ID and password.
 2. In the OnRDP **RustDesk** form, enter the ID and password. If the remote device allows manual approval, you can leave the password blank and have the person at the device accept the connection.
 3. If the remote device has direct IP access enabled, you can enter its IP address or `IP:port` in the device ID field.
+4. If the device offers multiple Windows sessions, choose **Console** for the physical desktop or select an **RDP** session by name and ID. Press Esc to cancel. If you connect through an OnRDP relay, update both the relay and the viewer.
 
 For a self-hosted setup, open **ID and relay servers (optional)** and enter your ID server (`hbbs`, default port `21116`) and the public key from `id_ed25519.pub`. To specify a relay server (`hbbr`, default port `21117`), enter the same address under **Settings → Network** in RustDesk on the remote device. After entering the ID server, you can use **Copy settings for the remote device** and import the configuration there. Select **Always use relay** to route this host's connections through the relay. [RustDesk self-hosted client configuration](https://rustdesk.com/docs/en/self-host/client-configuration/)
 

@@ -103,6 +103,7 @@ VNC 的「自动」模式优先请求 Tight 和 ZRLE 压缩，兼容 Hextile、R
 1. 在被控端打开 RustDesk，查看设备 ID 和密码。
 2. 在 OnRDP 的 **RustDesk** 表单中填写设备 ID 和密码。被控端允许手动确认时，密码可以留空，由对方接受连接。
 3. 若被控端已启用 IP 直连，可在同一字段填入 IP 地址或 `IP:端口`。
+4. 如果被控端提供多个 Windows 会话，连接时会弹出「选择 Windows 会话」。点击 **Console** 进入本机控制台，或按名称和编号选择 **RDP** 远程桌面。按 Esc 可取消连接。通过 OnRDP 中转机使用时，请同时更新中转机和观看端。
 
 使用自建服务器时，在「ID 与中继服务器（可选）」填写 ID 服务器（`hbbs`，默认端口 `21116`）和 `id_ed25519.pub` 中的公钥。若需指定中继服务器（`hbbr`，默认端口 `21117`），在被控端 RustDesk 的「设置 → 网络」中也填写同一地址。填好 ID 服务器后，可点击「复制被控端配置」并到被控端导入。勾选「始终使用中继」可让该主机通过中继连接。[RustDesk 自建服务器配置说明](https://rustdesk.com/docs/en/self-host/client-configuration/)
 

@@ -61,12 +61,13 @@ type Catalog struct {
 }
 
 type request struct {
-	BinaryTiles   bool `json:",omitempty"`
-	HEVC          bool `json:",omitempty"`
-	H264          bool `json:",omitempty"`
-	JumpKeyPrompt bool `json:",omitempty"`
-	Token         [32]byte
-	HostID        string
+	WindowsSessions bool `json:",omitempty"`
+	BinaryTiles     bool `json:",omitempty"`
+	HEVC            bool `json:",omitempty"`
+	H264            bool `json:",omitempty"`
+	JumpKeyPrompt   bool `json:",omitempty"`
+	Token           [32]byte
+	HostID          string
 }
 
 type response struct {
@@ -75,15 +76,16 @@ type response struct {
 }
 
 type Conn struct {
-	binaryTiles   bool
-	hevc          bool
-	h264          bool
-	jumpKeyPrompt bool
-	raw           *quic.Conn
-	stream        *quic.Stream
-	reader        *bufio.Reader
-	writer        *bufio.Writer
-	writeMu       sync.Mutex
+	windowsSessions bool
+	binaryTiles     bool
+	hevc            bool
+	h264            bool
+	jumpKeyPrompt   bool
+	raw             *quic.Conn
+	stream          *quic.Stream
+	reader          *bufio.Reader
+	writer          *bufio.Writer
+	writeMu         sync.Mutex
 }
 
 func newConn(raw *quic.Conn, stream *quic.Stream) *Conn {
@@ -93,6 +95,8 @@ func newConn(raw *quic.Conn, stream *quic.Stream) *Conn {
 // SupportsJumpKeyPrompt reports whether the requesting client can display the
 // forwarding server's identity and return a separate trust decision.
 func (c *Conn) SupportsJumpKeyPrompt() bool { return c.jumpKeyPrompt }
+
+func (c *Conn) SupportsWindowsSessions() bool { return c.windowsSessions }
 
 func (c *Conn) SupportsBinaryTiles() bool { return c.binaryTiles }
 
@@ -402,6 +406,7 @@ func (s *Server) handle(raw *quic.Conn, sessions chan struct{}, token [32]byte, 
 	c.hevc = req.HEVC
 	c.h264 = req.H264
 	c.jumpKeyPrompt = req.JumpKeyPrompt
+	c.windowsSessions = req.WindowsSessions
 	run(raw.Context(), c)
 }
 
@@ -435,7 +440,7 @@ func (p Peer) OpenDesktop(ctx context.Context, id string, h264 bool) (*Conn, err
 }
 
 func (p Peer) OpenVideo(ctx context.Context, id string, h264, hevc bool) (*Conn, error) {
-	return p.openSession(ctx, request{HostID: id, H264: h264, HEVC: hevc, BinaryTiles: true})
+	return p.openSession(ctx, request{HostID: id, H264: h264, HEVC: hevc, BinaryTiles: true, WindowsSessions: true})
 }
 
 func (p Peer) openSession(ctx context.Context, req request) (*Conn, error) {
