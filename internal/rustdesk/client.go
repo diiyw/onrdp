@@ -78,6 +78,7 @@ type event struct {
 	Type                string
 	Title               string
 	Text                string
+	Platform            string
 	Displays            string
 	CurrentDisplay      string `json:"current_display"`
 	WindowsSessions     string `json:"windows_sessions"`
@@ -201,7 +202,7 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 	currentDisplay := 0
 	keyboardConfigured := false
 	var answer <-chan winsession.Session
-	var switching bool
+	var switching, windowsPeer, retriedDesktop bool
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -286,6 +287,9 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 					c.mu.Unlock()
 					c.notify()
 				case "peer_info", "sync_peer_info":
+					if msg.Name == "peer_info" {
+						windowsPeer = strings.EqualFold(msg.Platform, "Windows")
+					}
 					if !keyboardConfigured {
 						if err := s.configureKeyboard(core); err != nil {
 							return err
@@ -310,13 +314,26 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 						currentDisplay = index
 					}
 				case "msgbox":
-					// Windows may restart its RustDesk worker on another desktop.
-					// Reuse the core session so it retains the selected SID.
-					if switching && startupTimeout != nil && core.reconnect != nil && isSessionSwitchReset(msg) {
+					// Unlocking Windows can reset an already visible desktop, even
+					// without a session picker. Allow one such retry per Connect,
+					// separate from the pre-frame handoff to a selected SID.
+					handoff := switching && startupTimeout != nil
+					desktop := windowsPeer && !retriedDesktop && c.Status().State == rdpclient.StateConnected
+					if (handoff || desktop) && core.reconnect != nil && isSessionSwitchReset(msg) {
 						switching = false
+						if desktop {
+							retriedDesktop = true
+							c.beginDesktopReconnect(s)
+						}
+						inputs = nil
+						displays = nil
+						currentDisplay = 0
+						keyboardConfigured = false
 						if err := s.reconnectWindowsSession(core); err != nil {
 							return err
 						}
+						deadline.Reset(45 * time.Second)
+						startupTimeout = deadline.C
 						continue
 					}
 					switch msg.Type {

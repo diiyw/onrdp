@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build (linux && !android && (amd64 || arm64)) || (darwin && !ios)
 
 package rustdesk
 
@@ -60,6 +60,29 @@ func TestWindowsSessionFiles(t *testing.T) {
 	}
 }
 
+func TestWindowsReconnectDiscardsInput(t *testing.T) {
+	c := New(nil, Network{}, VideoQuality{})
+	s := newSession(t.Context())
+	c.active = s
+	defer c.Close()
+	c.status = rdpclient.Snapshot{State: rdpclient.StateConnected, Generation: 2}
+	s.heldModifiers = shiftKeys
+	s.fresh = true
+	s.video = &sessionVideo{streaming: true}
+	c.SendText("before")
+	if len(s.inputs) != 1 {
+		t.Fatal("expected queued input")
+	}
+	c.beginDesktopReconnect(s)
+	c.SendText("during")
+	if len(s.inputs) != 0 || s.heldModifiers != 0 || s.fresh || s.video.streaming {
+		t.Fatal("carried previous input or frame into new connection")
+	}
+	if status := c.Status(); status.State != rdpclient.StateConnecting || status.Generation != 2 {
+		t.Fatalf("unexpected reconnect state %+v", status)
+	}
+}
+
 // Exercise the RustDesk core against a loopback Windows peer. The first
 // desktop is a console. Choosing the second must send Misc.selected_sid=42.
 // When the Windows worker moves to that desktop, its first connection closes.
@@ -67,6 +90,13 @@ func TestNativeRustDeskWindowsSession(t *testing.T) {
 	if os.Getenv("ONRDP_RUSTDESK_LIB") == "" {
 		t.Skip("requires the native RustDesk core")
 	}
+	t.Run("single", func(t *testing.T) { testWindowsUnlock(t, false) })
+	t.Run("multiple", func(t *testing.T) { testWindowsUnlock(t, true) })
+}
+
+// Unlocking Windows can reset the socket after the login screen was displayed,
+// including on machines that never offered a session picker.
+func testWindowsUnlock(t *testing.T, multiple bool) {
 	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -83,19 +113,23 @@ func TestNativeRustDeskWindowsSession(t *testing.T) {
 	}, Network{}, VideoQuality{})
 	defer c.Close()
 	c.Connect(rdpclient.Config{Host: l.Addr().String(), Password: "test"})
-	wait := func() {
+	wait := func(allowClose bool) {
 		t.Helper()
 		select {
 		case <-wake:
 		case <-time.After(time.Until(deadline)):
 			t.Fatalf("timeout: %+v", c.Status())
 		}
-		if c.Status().State == rdpclient.StateClosed {
+		if !allowClose && c.Status().State == rdpclient.StateClosed {
 			t.Fatalf("closed: %v", c.Status().Error)
 		}
 	}
-	for _, current := range []byte{1, 42} {
-		conn, err := l.Accept()
+	rounds := []byte{42, 42}
+	if multiple {
+		rounds = []byte{1, 42, 42}
+	}
+	for round, current := range rounds {
+		conn, err := l.AcceptTCP()
 		if err != nil {
 			t.Fatalf("accept: %v, status %+v", err, c.Status())
 		}
@@ -106,13 +140,15 @@ func TestNativeRustDeskWindowsSession(t *testing.T) {
 		}
 		pi := append(rdField(3, []byte("Windows")), rdField(4, []byte{24, 64, 32, 64, 48, 1})...)
 		pi = append(pi, rdField(7, []byte("1.4.9"))...)
-		windows := rdField(1, append([]byte{8, 1}, rdField(2, []byte("Console"))...))
-		windows = append(windows, rdField(1, append([]byte{8, 42}, rdField(2, []byte("RDP"))...))...)
-		pi = append(pi, rdField(13, append(windows, 16, current))...)
+		if multiple {
+			windows := rdField(1, append([]byte{8, 1}, rdField(2, []byte("Console"))...))
+			windows = append(windows, rdField(1, append([]byte{8, 42}, rdField(2, []byte("RDP"))...))...)
+			pi = append(pi, rdField(13, append(windows, 16, current))...)
+		}
 		rdWrite(t, conn, rdField(8, rdField(2, pi)))
 		if current == 1 {
 			for c.WindowsSessions() == nil {
-				wait()
+				wait(false)
 			}
 			p := c.WindowsSessions()
 			if len(p.Sessions) != 2 || p.Sessions[1].Name != "RDP" {
@@ -120,7 +156,7 @@ func TestNativeRustDeskWindowsSession(t *testing.T) {
 			}
 			c.SelectWindowsSession(p.ID, "42")
 		}
-		for {
+		for multiple {
 			sid := rdChild(rdChild(rdRead(t, conn), 19), 35)
 			if len(sid) == 0 {
 				continue
@@ -136,10 +172,28 @@ func TestNativeRustDeskWindowsSession(t *testing.T) {
 		}
 		rdVideo(t, conn, 12, keyVP8)
 		for c.Status().State != rdpclient.StateConnected {
-			wait()
+			wait(false)
 		}
 		if c.WindowsSessions() != nil || c.Status().Width != 64 {
 			t.Fatalf("unexpected status %+v", c.Status())
+		}
+		if regions, _, _, _ := c.Flush(); len(regions) != 1 {
+			t.Fatal("missing fresh desktop")
+		}
+		if err := conn.SetLinger(0); err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		last := round == len(rounds)-1
+		for c.Status().State == rdpclient.StateConnected {
+			wait(last)
+		}
+		if !last {
+			continue
+		}
+		// A second reset must surface the error, not loop indefinitely.
+		if status := c.Status(); status.State != rdpclient.StateClosed || status.Error == nil {
+			t.Fatalf("unexpected second retry %+v", status)
 		}
 	}
 }

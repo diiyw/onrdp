@@ -21,6 +21,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Go matches overlay paths literally. Keep the child build's PWD aligned
+	// with Onix's resolved project root, including /tmp -> /private/tmp.
+	if err := os.Setenv("PWD", root); err != nil {
+		log.Fatal(err)
+	}
 	options := editor.DefaultBuildOptions(root)
 	options.AppName = "OnRDP"
 	options.Platform = editor.BuildPlatformMacOS

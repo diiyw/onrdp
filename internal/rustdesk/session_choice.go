@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"onrdp/internal/i18n"
+	"onrdp/internal/rdpclient"
 	"onrdp/internal/rustdesk/winsession"
 )
 
@@ -65,6 +66,26 @@ func isSessionSwitchReset(msg event) bool {
 			strings.Contains(msg.Text, "os error 10054")
 	}
 	return false
+}
+
+func (c *Client) beginDesktopReconnect(s *session) {
+	c.mu.Lock()
+	if c.active != s {
+		c.mu.Unlock()
+		return
+	}
+	c.status = rdpclient.Snapshot{State: rdpclient.StateConnecting, Generation: c.status.Generation}
+	s.fresh = false
+	if s.video != nil {
+		s.video.streaming = false
+	}
+	// Never replay queued login input on the new desktop.
+	s.heldModifiers = 0
+	s.mu.Lock()
+	s.inputs = nil
+	s.mu.Unlock()
+	c.mu.Unlock()
+	c.notify()
 }
 
 func (s *session) reconnectWindowsSession(core *core) error {

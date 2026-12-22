@@ -34,10 +34,9 @@ func (s *session) configureKeyboard(c *core) error {
 
 func (c *Client) queue(input inputOperation) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	s := c.active
-	connected := c.status.State == rdpclient.StateConnected
-	c.mu.Unlock()
-	if s == nil || !connected {
+	if s == nil || c.status.State != rdpclient.StateConnected {
 		return
 	}
 	s.mu.Lock()
