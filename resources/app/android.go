@@ -12,6 +12,7 @@ import (
 	"github.com/onix-engine/onix/input"
 	"github.com/onix-engine/onix/module"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
@@ -141,6 +142,7 @@ type androidMirror struct {
 	androidTabList
 	tabsRevision  uint64
 	tools         scrcpy.Tools
+	audio         audio.Output
 	forwardH264   chan<- scrcpy.VideoPacket
 	host          store.Host
 	run           *mirrorRun
@@ -204,6 +206,7 @@ func (m *Mod) startAndroid(h store.Host) {
 		m.finishAndroid(err)
 		return
 	}
+	mirror.audio.Control = m.sound
 	mirror.starting = true
 	m.mirror = mirror
 	m.openFiles(mirror.tools.Files(h.Address))
@@ -271,7 +274,7 @@ func (mirror *androidMirror) startRun(clipboard bool, wake func()) {
 	mirror.run = run
 	target := scrcpy.Target{
 		Address: mirror.host.Address, Wireless: mirror.host.Wireless && !mirror.starting,
-		DisplayID: run.display, Video: mirror.host.AndroidVideo, ForwardH264: mirror.forwardH264,
+		DisplayID: run.display, Video: mirror.host.AndroidVideo, ForwardH264: mirror.forwardH264, Audio: mirror.audio,
 	}
 	mirror.starting = false
 	run.native = mirror.tools.Start(target, clipboard, wake)
@@ -428,6 +431,10 @@ func (m *Mod) syncMirror() {
 	}
 	if text, ok := run.native.TakeClipboard(); ok && m.host.SetClipboardText != nil {
 		m.host.SetClipboardText(text, nil)
+	}
+	if available := run.native.AudioAvailable(); available != m.status.AudioAvailable {
+		m.status.AudioAvailable = available
+		m.dirty = true
 	}
 	pixels, width, height, decoder := run.native.Frame(mirror.pixels)
 	if pixels == nil {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 )
 
@@ -71,6 +72,7 @@ type Target struct {
 	Address     string
 	DisplayID   int  // Zero selects the default display.
 	Wireless    bool // Connect to Address over TCP before selecting it.
+	Audio       audio.Output
 	Video       VideoOptions
 	ForwardH264 chan<- VideoPacket // When set, bypass the local decoder.
 }

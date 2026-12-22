@@ -38,6 +38,7 @@ var toolbarLabels = []struct{ id, key string }{
 	{"android-key:volume-up", "音量加"},
 	{"android-key:power", "电源"},
 	{"rdp-info-toggle", "连接信息"},
+	{"rdp-audio-toggle", "关闭声音"},
 	{"rdp-fullscreen", "全屏"},
 	{"rdp-reconnect", "重连"},
 	{"sftp-toggle", "远程文件"},
@@ -76,6 +77,10 @@ func setThemedIcon(root module.HTMLNode, id, name string) {
 	dark.SetAttribute("src", "icons/"+name+"-dark.svg")
 }
 
+func (m *Mod) canPlayAudio() bool {
+	return m.sound != nil && m.status.AudioAvailable && m.status.State != rdpclient.StateClosed && m.ssh == nil
+}
+
 func (m *Mod) renderToolbar() {
 	label := "收起工具条"
 	if m.toolbar.collapsed {
@@ -87,6 +92,7 @@ func (m *Mod) renderToolbar() {
 		icon = "back"
 	}
 	// Explicit width keeps the native flex layout from shrinking nested icon buttons to zero.
+	showAudio := m.canPlayAudio()
 	count := 1
 	session := m.window.IsSession()
 	if session {
@@ -94,6 +100,9 @@ func (m *Mod) renderToolbar() {
 	}
 	if !m.toolbar.collapsed {
 		count += 2 // Information and reconnect.
+		if showAudio {
+			count++
+		}
 		if m.host == nil || m.host.ToggleFullscreen != nil {
 			count++
 		}
@@ -111,6 +120,15 @@ func (m *Mod) renderToolbar() {
 	m.node("rdp-toolbar-toggle").SetAttribute("aria-expanded", strconv.FormatBool(!m.toolbar.collapsed))
 	setThemedIcon(m.node("rdp-toolbar-toggle"), "rdp-toolbar-toggle-icon", icon)
 	m.hide("rdp-tools", m.toolbar.collapsed)
+	m.hide("rdp-audio-toggle", !showAudio)
+	if showAudio {
+		action, image := "关闭声音", "toolbar-sound"
+		if m.sound.Muted() {
+			action, image = "开启声音", "toolbar-muted"
+		}
+		m.toolbarLabel("rdp-audio-toggle", action)
+		setThemedIcon(m.node("rdp-audio-toggle"), "rdp-audio-icon", image)
+	}
 	m.renderRemoteFiles()
 	m.hide("android-tabs", m.androidTabs() == nil || m.floatingToolbar.displayTabs == 0)
 	android := m.isAndroid()
@@ -254,6 +272,8 @@ func (m *Mod) updateToolbarTooltip(x, y float32) {
 		label := item.key
 		if item.id == "rdp-toolbar-toggle" && m.toolbar.collapsed {
 			label = "展开工具条"
+		} else if item.id == "rdp-audio-toggle" && m.sound.Muted() {
+			label = "开启声音"
 		} else if item.id == "rdp-fullscreen" && m.fullscreen {
 			label = "窗口模式"
 		} else if item.id == "rdp-keys-toggle" && m.isAndroid() {

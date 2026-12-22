@@ -110,6 +110,7 @@ type androidDeviceFixture struct {
 	keys                 <-chan []byte
 	touches              <-chan [31]byte
 	streams              <-chan net.Conn
+	audio                <-chan net.Conn
 	exited, videoArgsLog string
 }
 
@@ -145,6 +146,7 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 	keys := make(chan []byte, 12)
 	touches := make(chan [31]byte, 1)
 	streams := make(chan net.Conn, 20)
+	sounds := make(chan net.Conn, 20)
 	opened := filepath.Join(dir, "opened")
 	t.Setenv("MIRROR_TEST_PORT", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	go func() {
@@ -154,11 +156,18 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 				return
 			}
 			video.Write([]byte{0})
-			control, err := listener.Accept()
+			sound, err := listener.Accept()
 			if err != nil {
 				video.Close()
 				return
 			}
+			control, err := listener.Accept()
+			if err != nil {
+				video.Close()
+				sound.Close()
+				return
+			}
+			sounds <- sound
 			// One scrcpy H.264 access unit for the fixture decoder.
 			video.Write(append([]byte("h264"),
 				0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 2, // session dimensions
@@ -203,6 +212,7 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 			}
 			video.Close()
 			control.Close()
+			sound.Close()
 		}
 	}()
 	t.Setenv("MIRROR_TEST_OPEN", opened)
@@ -275,7 +285,7 @@ esac
 `)
 	buildTestMirrorLibrary(t, dir)
 	t.Setenv("ADB", "")
-	return androidDeviceFixture{keys: keys, touches: touches, streams: streams, exited: exited, videoArgsLog: videoArgsLog}
+	return androidDeviceFixture{keys: keys, touches: touches, streams: streams, audio: sounds, exited: exited, videoArgsLog: videoArgsLog}
 }
 
 func TestAndroidDevicePickerAndSession(t *testing.T) {
@@ -677,6 +687,23 @@ func TestAndroidRelayVideoModes(t *testing.T) {
 			if !bytes.Equal(u.Video, []byte{42}) {
 				t.Fatal("expected the original video packet")
 			}
+			sound := <-device.audio
+			if _, err := sound.Write([]byte{0, 'r', 'a', 'w', 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4, 9, 8, 7, 6}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				var packet relay.Update
+				if err := conn.ReceiveDesktop(&packet); err != nil {
+					t.Fatal(err)
+				}
+				if packet.Audio != nil {
+					if !bytes.Equal(packet.Audio, []byte{9, 8, 7, 6}) {
+						t.Fatalf("corrupt audio %x", packet.Audio)
+					}
+					break
+				}
+			}
+			sound.Close() // Losing audio must leave video and touch control usable.
 			video := <-device.streams
 			// Start a new orientation, send codec configuration, a key frame
 			// and an inter frame. No access unit may be skipped or overwritten.

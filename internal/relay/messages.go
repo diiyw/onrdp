@@ -31,6 +31,7 @@ type JumpKey struct {
 }
 
 type Update struct {
+	AudioAvailable  bool               `json:",omitempty"`
 	WireBytes       uint64             `json:"-"`
 	JumpKey         *JumpKey           `json:",omitempty"`
 	WindowsSessions *winsession.Prompt `json:",omitempty"`
@@ -41,6 +42,7 @@ type Update struct {
 	Generation      uint64
 	Frame           *Frame
 	HEVC            bool   `json:"-"`
+	Audio           []byte `json:"-"`
 	Video           []byte `json:"-"`
 	Clipboard       *string
 	Terminal        []byte

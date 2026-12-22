@@ -85,7 +85,7 @@ scripts/build-macos.sh
 
 Linux 打包基于 Ubuntu 24.04。安装 `nasm`、`libva-dev`、`libdrm-dev`、`cmake`、`patchelf`、`libssl-dev`、`libicu-dev`、`zlib1g-dev`、`libavcodec-dev`、`libavutil-dev` 和 `libswscale-dev`。打包脚本自动构建带 FFmpeg 硬解和解码状态回调的 FreeRDP 3.33.0，通过 `$ORIGIN/lib` 加载随包的 FreeRDP 和 WinPR。
 
-如需 RustDesk 压缩码流，先按 [Linux 构建工作流](../.github/workflows/build.yml) 安装 Rust 工具链及依赖，运行 `scripts/build-rustdesk-core.sh`。打包脚本优先使用该核心，未构建时沿用官方核心。
+如需 RustDesk 压缩码流或中转 RustDesk 音频，先按 [Linux 构建工作流](../.github/workflows/build.yml) 安装 Rust 工具链及依赖，运行 `scripts/build-rustdesk-core.sh`。打包脚本优先使用该核心，未构建时沿用官方核心。
 
 ```sh
 scripts/build-linux.sh
@@ -125,11 +125,17 @@ python3 scripts/build-windows.py
 
 从终端启动时可设置 `WLOG_FILTER=com.freerdp.codec:DEBUG` 查看解码器日志。macOS 的 `VideoToolbox H.264 decoder: hardware` 表示启用了硬解。Linux 可用 `FREERDP_HWCTX_DEVICE` 指定 VA-API 渲染节点。
 
+## 远程音频
+
+RDP 通过 FreeRDP 的静态和动态 RDPSND 通道接收音频。VNC 使用 QEMU 的音频伪编码（-259），收到确认后请求 48 kHz 双声道 PCM。scrcpy 按视频、音频、控制的顺序连接，设备禁用音频时继续处理画面与控制。RustDesk 直连使用核心库自带的播放器。
+
+中转观看端在打开桌面会话时声明 `Audio` 能力。音频包使用长度字段的第 28 位作为标志（从 0 起算），载荷是 48 kHz 双声道有符号 16 位小端 PCM，每秒约 192 KB。静音会通知中转机暂停发送。RustDesk 的中转机需要 `onrdp_rustdesk_audio_v1` 回调，缺少该符号时关闭该会话的声音，避免在中转机播放。
+
 ## 中转编码和连接统计
 
 Linux 中转机使用系统 FFmpeg 的 `h264_vaapi` 编码。可设置 `ONRDP_VAAPI_DEVICE=/dev/dri/renderD128` 指定编码设备，或用 `ONRDP_HW_ENCODE=0` 禁用。观看端协商支持 H.264 和二进制图块后，中转机会检查变化的图块面积。在相邻间隔不超过 400 ms 的三次大范围更新中，每次覆盖至少四分之一屏幕时尝试建立编码器。比较缓冲区上限为 16,777,216 像素。宽高需要是偶数且各不少于 64 像素。编码失败或观看端拒绝视频后，本次连接会使用图块，并补发整个画面。
 
-连接信息每秒采样一次。FPS 统计前台实际提交的画面更新次数。接收速率按协议层的字节数计算，不含底层网络包头。RustDesk 直连使用原生核心上报的速率。中转时统计观看端收到的 OnRDP 消息和视频包。
+连接信息每秒采样一次。FPS 统计前台实际提交的画面更新次数。接收速率按协议层的字节数计算，不含底层网络包头。RustDesk 直连使用原生核心上报的速率。中转时统计观看端收到的 OnRDP 消息、音频包和视频包。
 
 ## RustDesk 核心库
 

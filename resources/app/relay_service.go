@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
@@ -80,6 +81,13 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 	var client remoteClient
 	var video, rustVideo chan scrcpy.VideoPacket
 	cfg := desktopConfig(h, settings)
+	var sound chan []byte
+	cfg.Audio.Disabled = !conn.SupportsAudio()
+	if !cfg.Audio.Disabled {
+		sound = make(chan []byte, 8)
+		cfg.Audio.Forward = sound
+		cfg.Audio.Control = audio.NewControl(false)
+	}
 	trust := make(chan bool, 1)
 	cfg.Dial = relayJumpDialer(h.SSHJump, keyDir, conn, trust)
 	cfg.Clipboard = relayClipboard(h, settings)
@@ -97,7 +105,7 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 		if conn.SupportsH264() {
 			video = make(chan scrcpy.VideoPacket)
 		}
-		client, err = newRelayAndroid(h, wake, cfg.Clipboard, video)
+		client, err = newRelayAndroid(h, wake, cfg, video)
 		if err != nil {
 			_ = sendRelayClosed(conn, err)
 			return
@@ -117,6 +125,12 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 		fallback = make(chan struct{}, 1)
 	}
 	handleInput := func(event relay.Input) {
+		if event.Kind == "audio-mute" && cfg.Audio.Control != nil {
+			if cfg.Audio.Control.Muted() != event.Down {
+				cfg.Audio.Control.Toggle()
+			}
+			return
+		}
 		if event.Kind == "video-fallback" && fallback != nil {
 			select {
 			case fallback <- struct{}{}:
@@ -176,6 +190,7 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 		}
 	}
 	state := rdpclient.StateIdle
+	var audioAvailable bool
 	for {
 		select {
 		case <-ctx.Done():
@@ -190,6 +205,11 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 			idleDeadline = nil
 			writer.motion.disabled = true
 			if err := writer.restoreTiles(conn.SendTile); err != nil {
+				return
+			}
+			continue
+		case pcm := <-sound:
+			if err := conn.SendAudio(pcm); err != nil {
 				return
 			}
 			continue
@@ -242,13 +262,14 @@ func serveRelayDesktop(parent context.Context, conn *relay.Conn, h store.Host, k
 				sentPrompt = p.ID
 			}
 		}
-		if status.State != state {
+		if status.State != state || audioAvailable != status.AudioAvailable {
+			audioAvailable = status.AudioAvailable
 			state = status.State
 			message := "connecting"
 			if state == rdpclient.StateConnected {
 				message = "connected"
 			}
-			if err := conn.Send(relay.Update{State: message}); err != nil {
+			if err := conn.Send(relay.Update{State: message, AudioAvailable: audioAvailable}); err != nil {
 				return
 			}
 		}

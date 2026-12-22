@@ -6,6 +6,8 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+
+	"onrdp/internal/audio"
 )
 
 // State is the lifecycle position of one connection. It is intentionally
@@ -42,6 +44,7 @@ type Config struct {
 	Height    int
 	Quality   Quality
 	Clipboard bool
+	Audio     audio.Output
 
 	RDPBitmapOnly bool
 	RDPEffects    DesktopEffects
@@ -69,20 +72,22 @@ type Region struct {
 
 // Snapshot is a copy of the connection status taken without blocking callbacks.
 type Snapshot struct {
-	Codec      string
-	Received   uint64 // Cumulative inbound protocol bytes for the current session.
-	Speed      string // Rate supplied by a native client that samples its own transport.
-	Decoder    string // Actual backend of the latest decoded frame, when known.
-	Error      error
-	Width      int
-	Height     int
-	Generation uint64
-	State      State
+	AudioAvailable bool
+	Codec          string
+	Received       uint64 // Cumulative inbound protocol bytes for the current session.
+	Speed          string // Rate supplied by a native client that samples its own transport.
+	Decoder        string // Actual backend of the latest decoded frame, when known.
+	Error          error
+	Width          int
+	Height         int
+	Generation     uint64
+	State          State
 }
 
 // Client owns one RDP or VNC session. Protocol workers publish state and
 // framebuffer changes through wake and the dirty list.
 type Client struct {
+	audioAvailable bool
 	codec, decoder string
 	received       atomic.Uint64
 	wake           func()
@@ -165,6 +170,7 @@ func (c *Client) Connect(cfg Config) {
 		c.mu.Unlock()
 		return
 	}
+	c.audioAvailable = cfg.Protocol == ProtocolRDP && !cfg.Audio.Disabled
 	c.codec, c.decoder = "", ""
 	c.received.Store(0)
 	c.state = StateConnecting
@@ -300,7 +306,10 @@ func unionRect(a, b Rect) Rect {
 func (c *Client) Status() Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Snapshot{Codec: c.codec, Decoder: c.decoder, Received: c.received.Load(), State: c.state, Error: c.err, Width: c.width, Height: c.height, Generation: c.generation}
+	return Snapshot{
+		AudioAvailable: c.audioAvailable, Codec: c.codec, Decoder: c.decoder, Received: c.received.Load(),
+		State: c.state, Error: c.err, Width: c.width, Height: c.height, Generation: c.generation,
+	}
 }
 
 // Close cancels connection, reconnect and input immediately. Native resources

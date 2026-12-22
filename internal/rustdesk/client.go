@@ -169,27 +169,31 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 		return err
 	}
 	defer s.closeCore(core)
+	port, unregister := registerPort(s.receive)
+	defer unregister()
+	playback, stopAudio := s.attachAudio(core, uint64(port), config.Audio)
+	defer stopAudio()
+	c.mu.Lock()
+	if c.active == s {
+		c.status.AudioAvailable = playback
+	}
+	c.mu.Unlock()
+	control := config.Audio.Control
 	for _, option := range []struct {
 		name  string
 		value bool
 	}{
 		{"disable-clipboard", !config.Clipboard},
 		{"enable-file-copy-paste", false},
-		{"disable-audio", true},
+		{"disable-audio", !playback || control.Muted()},
 	} {
-		current := false
-		core.syncValue(core.getToggle(core.bytes(s.id[:]), core.str(option.name)), func(o *dartObject) { current = o.boolean() })
-		if current != option.value {
-			if _, err := s.call(func(port int64) { core.toggle(port, core.bytes(s.id[:]), core.str(option.name)) }); err != nil {
-				return err
-			}
+		if err := s.setToggle(core, option.name, option.value); err != nil {
+			return err
 		}
 	}
 	if err := s.applyQuality(core, c.quality); err != nil {
 		return err
 	}
-	port, unregister := registerPort(s.receive)
-	defer unregister()
 	if core.video != nil {
 		stop := c.attachVideo(core, s, uint64(port))
 		defer stop()
@@ -207,6 +211,12 @@ func (c *Client) run(s *session, config rdpclient.Config) error {
 		select {
 		case <-s.ctx.Done():
 			return nil
+		case <-control.Changed():
+			if playback {
+				if err := s.setToggle(core, "disable-audio", control.Muted()); err != nil {
+					fmt.Fprintln(os.Stderr, "RustDesk audio:", err)
+				}
+			}
 		case choice := <-answer:
 			answer = nil
 			if choice.SID == "" {

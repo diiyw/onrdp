@@ -62,7 +62,7 @@ func TestNativeRelayDesktopFallback(t *testing.T) {
 				case wake <- struct{}{}:
 				default:
 				}
-			}, &jumpKeyPrompt{})
+			}, &jumpKeyPrompt{}, nil)
 			defer d.Close()
 			for i := 0; i < 2; i++ {
 				select {

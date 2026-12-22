@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/relay"
@@ -21,6 +22,7 @@ import (
 )
 
 type relayDesktop struct {
+	sound  *audio.Control
 	ctx    context.Context
 	cancel context.CancelFunc
 	wake   func()
@@ -43,11 +45,14 @@ type relayDesktop struct {
 	prompt       *winsession.Prompt
 }
 
-func openRelayDesktop(h *relayHost, wake func(), prompt *jumpKeyPrompt) *relayDesktop {
+func openRelayDesktop(h *relayHost, wake func(), prompt *jumpKeyPrompt, sound *audio.Control) *relayDesktop {
 	ctx, cancel := context.WithCancel(h.conn.ctx)
 	d := &relayDesktop{
-		ctx: ctx, cancel: cancel, wake: wake, input: make(chan relay.Input, 128),
+		sound: sound, ctx: ctx, cancel: cancel, wake: wake, input: make(chan relay.Input, 128),
 		status: rdpclient.Snapshot{State: rdpclient.StateConnecting},
+	}
+	if sound.Muted() {
+		d.muteAudio(true)
 	}
 	go d.run(h.conn.peer, h.id, h.host.Protocol, prompt)
 	return d
@@ -84,6 +89,8 @@ func (d *relayDesktop) receive(peer relay.Peer, id string, protocol string, prom
 	stop := context.AfterFunc(d.ctx, func() { conn.Close() })
 	defer stop()
 	go writeRelayInputs(d.ctx, conn, d.input)
+	stream := audio.Output{Control: d.sound}.Open()
+	defer stream.Close()
 
 	var spare []byte
 	var fallback bool
@@ -97,6 +104,10 @@ func (d *relayDesktop) receive(peer relay.Peer, id string, protocol string, prom
 		d.mu.Lock()
 		d.status.Received += update.WireBytes
 		d.mu.Unlock()
+		if update.Audio != nil {
+			stream.WritePCM(update.Audio)
+			continue
+		}
 		if update.Video != nil {
 			if fallback {
 				continue
@@ -237,6 +248,9 @@ func (d *relayDesktop) apply(update relay.Update) error {
 		}
 		next.apps[app.Package] = info
 		d.android = &next
+	}
+	if update.State != "" {
+		d.status.AudioAvailable = update.AudioAvailable
 	}
 	if update.State == "connecting" {
 		d.status.State = rdpclient.StateConnecting
@@ -415,6 +429,8 @@ func (d *relayDesktop) SelectWindowsSession(id uint64, sid string) {
 	d.mu.Unlock()
 	d.send(relay.Input{Kind: "windows-session", PromptID: id, Text: sid})
 }
+
+func (d *relayDesktop) muteAudio(muted bool) { d.send(relay.Input{Kind: "audio-mute", Down: muted}) }
 
 func (d *relayDesktop) send(event relay.Input) {
 	if d.ctx.Err() != nil {

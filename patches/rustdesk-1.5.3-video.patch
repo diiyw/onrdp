@@ -2,10 +2,11 @@ diff --git a/src/client.rs b/src/client.rs
 index ea71ca4..19e7c36 100644
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -2831,6 +2831,7 @@ struct ConnToken {
+@@ -2831,6 +2831,8 @@ struct ConnToken {
  /// Login config handler for [`Client`].
  #[derive(Default)]
  pub struct LoginConfigHandler {
++    pub(crate) onrdp_audio: Option<crate::onrdp_video::Audio>,
 +    pub(crate) onrdp_video: Option<crate::onrdp_video::Video>,
      id: String,
      pub conn_type: ConnType,
@@ -96,3 +97,19 @@ index f6e48a1..ccf1090 100644
  mod lan;
  #[cfg(not(any(target_os = "ios")))]
  mod rendezvous_mediator;
+
+diff --git a/src/client/io_loop.rs b/src/client/io_loop.rs
+--- a/src/client/io_loop.rs
++++ b/src/client/io_loop.rs
+@@ -129,9 +129,10 @@ impl<T: InvokeUiSession> Remote<T> {
+         receiver: mpsc::UnboundedReceiver<Data>,
+         sender: mpsc::UnboundedSender<Data>,
+     ) -> Self {
++        let audio = handler.lc.read().unwrap().onrdp_audio;
+         Self {
+             handler,
+-            audio_sender: crate::client::start_audio_thread(),
++            audio_sender: crate::onrdp_video::audio_thread(audio),
+             receiver,
+             sender,
+             read_jobs: Vec::new(),

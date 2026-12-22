@@ -16,24 +16,25 @@ import (
 )
 
 type Session struct {
-	received      atomic.Uint64
-	cancel        context.CancelFunc
-	finished      chan struct{}
-	wake          func()
-	outgoing      chan []byte
-	clipboard     bool
-	mu            sync.Mutex
-	decoder       string
-	err           error
-	done          bool
-	pending       bool
-	front, spare  []byte
-	width, height int
-	clipText      string
-	clipPending   bool
-	focusRequests chan struct{}
-	focus         image.Rectangle
-	focusEpoch    uint64
+	received       atomic.Uint64
+	audioAvailable atomic.Bool
+	cancel         context.CancelFunc
+	finished       chan struct{}
+	wake           func()
+	outgoing       chan []byte
+	clipboard      bool
+	mu             sync.Mutex
+	decoder        string
+	err            error
+	done           bool
+	pending        bool
+	front, spare   []byte
+	width, height  int
+	clipText       string
+	clipPending    bool
+	focusRequests  chan struct{}
+	focus          image.Rectangle
+	focusEpoch     uint64
 }
 
 func (t Tools) Start(target Target, clipboard bool, wake func()) *Session {
@@ -57,9 +58,10 @@ func (t Tools) Start(target Target, clipboard bool, wake func()) *Session {
 	return s
 }
 
-func (s *Session) Received() uint64 { return s.received.Load() }
-func (s *Session) Close()           { s.cancel() }
-func (s *Session) Wait()            { <-s.finished }
+func (s *Session) AudioAvailable() bool { return s.audioAvailable.Load() }
+func (s *Session) Received() uint64     { return s.received.Load() }
+func (s *Session) Close()               { s.cancel() }
+func (s *Session) Wait()                { <-s.finished }
 func (s *Session) State() (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -132,8 +132,18 @@ Linux packages built with the extended core can receive H.264 and H.265 when the
 - Double-click a host to open its connection tab. Each tab shows its host’s initial on a colored badge. Click the tab to switch, or hover over it and click × on the right to disconnect. Other tabs stay connected. Closing the main window ends all connections.
 - Select **Full screen** on a session toolbar to move that tab into its own window. The main window stays available for the host list and other tabs. Use the handle to move the floating toolbar, or select **Windowed** to return the live session to the tab strip. On macOS, move the pointer to the top of the screen to reveal the system window controls. When the full-screen session has keyboard focus, `Esc` goes to the remote device. On Android it acts as the Back button.
 - A focused **RDP** or **RustDesk** session sends keyboard and mouse events to the remote desktop while the pointer is over the image. Typing uses the remote desktop’s layout and input method. Move the pointer onto the toolbar at the right of the tab strip, into the margins, or outside the window to resume local control. Use the toolbar to send remote shortcuts. On macOS, shortcuts reserved by the system, such as `Command+Tab`, stay local. On Wayland, shortcut capture depends on the compositor allowing XWayland keyboard grabs.
-- An **Android** session opens on the built-in screen. Switching back from another host restores the last selected display. Click the active Android host tab again to return to the built-in screen. Apps running on separate displays appear in the toolbar with their icons and names. Click an app tab to switch to it. The × on an app tab closes that app immediately. The × on the host tab disconnects the device. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. The candidate window follows the Android caret when available. If the app exposes only the field bounds, it appears near your click inside the field or at the start of the field. If focus is unavailable, it uses your last click in the mirrored image. Audio plays on the Android device.
+- An **Android** session opens on the built-in screen. Switching back from another host restores the last selected display. Click the active Android host tab again to return to the built-in screen. Apps running on separate displays appear in the toolbar with their icons and names. Click an app tab to switch to it. The × on an app tab closes that app immediately. The × on the host tab disconnects the device. The toolbar also provides Back, Home, Recents, volume, and power controls. Drop one or more APK files onto the active mirroring tab to install them on the device in sequence. On Android 7.0 and later, you can use your computer's input method for text such as Chinese characters and emoji in fields that accept pasting. The candidate window follows the Android caret when available. If the app exposes only the field bounds, it appears near your click inside the field or at the start of the field. If focus is unavailable, it uses your last click in the mirrored image.
 - In **Settings**, change the theme or language and manage automatic reconnection and clipboard sync. OnRDP stores hosts and credentials in the local encrypted vault.
+
+### Play remote audio
+
+Remote audio plays on your computer by default. Click the speaker in the remote toolbar to mute or unmute the current tab. Each tab keeps its choice when you switch tabs, enter fullscreen or reconnect. To start new connections muted, clear **Settings → Connection → Play remote audio**.
+
+- **RDP** and **RustDesk** require the remote host to allow audio playback. This feature leaves your local microphone off.
+- **Android** requires Android 11 or later. Unlock Android 11 devices before connecting. During mirroring, sound may play only on your computer. The speaker controls local playback. The Android volume buttons adjust the device volume.
+- **VNC** requires a server with the [QEMU audio extension](https://github.com/qemu/qemu/blob/master/ui/vnc.c) enabled. Standard VNC and SSH terminals have no system audio channel.
+
+For OnRDP relay sessions, update both the relay and the viewer. Audio plays only on the viewer. Relaying RustDesk audio requires a core with the audio callback extension shipped in the Linux package.
 
 ## OnRDP relay service
 
@@ -179,6 +189,6 @@ SSH command calls wait up to 25 seconds. Each output stream is capped at 64 KiB 
 
 ## Platform support and development
 
-OnRDP is a desktop app for Windows, macOS, and Linux. RDP redirection for audio, cameras, drives, printers, smart cards, and USB devices is currently unavailable.
+OnRDP is a desktop app for Windows, macOS, and Linux. RDP redirection for microphones, cameras, drives, printers, smart cards, and USB devices is currently unavailable.
 
 The development guide covers building from source, packaging, hardware decoding, and native dependencies. [Development guide (Simplified Chinese)](docs/development.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)

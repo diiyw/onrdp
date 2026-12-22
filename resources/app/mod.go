@@ -16,6 +16,7 @@ import (
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
 	htmlui "github.com/onix-engine/onix/ui/html"
+	"onrdp/internal/audio"
 	"onrdp/internal/authenticator"
 	"onrdp/internal/i18n"
 	"onrdp/internal/platform"
@@ -29,6 +30,7 @@ import (
 )
 
 type connectionTab struct {
+	sound              *audio.Control
 	rates              desktopRates
 	files              *fileSession
 	jumpPrompt         *jumpKeyPrompt
@@ -412,7 +414,7 @@ func (m *Mod) syncSession(c *module.Context) {
 			m.listDirty, m.dirty, m.revealTab = true, true, true
 		}
 	}
-	if status.Width != m.status.Width || status.Height != m.status.Height || status.Decoder != m.status.Decoder || status.Codec != m.status.Codec {
+	if status.AudioAvailable != m.status.AudioAvailable || status.Width != m.status.Width || status.Height != m.status.Height || status.Decoder != m.status.Decoder || status.Codec != m.status.Codec {
 		m.dirty = true
 	}
 	m.status = status
@@ -568,6 +570,7 @@ func (m *Mod) connect(h store.Host) {
 	m.releaseDesktopInput()
 	cfg := desktopConfig(h, m.vault.Settings())
 	cfg.Dial = m.localJumpDialer(h)
+	cfg.Audio.Control = m.sound
 	m.sessionQuality = cfg.Quality
 	m.client.Connect(cfg)
 	if provider, ok := m.client.(interface{ Files() remotefs.FileRunner }); ok {
@@ -1067,6 +1070,7 @@ func (m *Mod) settings() {
 	m.languageOptions()
 	m.toggle("setting-reconnect", settings.Reconnect)
 	m.toggle("setting-clipboard", settings.Clipboard)
+	m.toggle("setting-audio", !settings.MuteAudio)
 	m.renderMCPSettings(settings.MCP)
 	m.renderRelaySettings()
 	m.renderRelayBrowser()
@@ -1101,6 +1105,8 @@ func (m *Mod) setting(id string) {
 	switch id {
 	case "setting-reconnect":
 		settings.Reconnect = !settings.Reconnect
+	case "setting-audio":
+		settings.MuteAudio = !settings.MuteAudio
 	case "setting-clipboard":
 		settings.Clipboard = !settings.Clipboard
 	}
@@ -2156,6 +2162,16 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.toolbar.keys = !m.toolbar.keys
 		m.renderToolbar()
 		m.focusInput = true
+	case "rdp-audio-toggle":
+		if m.canPlayAudio() {
+			m.sound.Toggle()
+			if client, ok := m.client.(*relayDesktop); ok {
+				client.muteAudio(m.sound.Muted())
+			}
+			m.hideToolbarTooltip()
+			m.renderToolbar()
+			m.focusInput = true
+		}
 	case "rdp-info-toggle":
 		m.hideToolbarTooltip()
 		m.toolbar.info = !m.toolbar.info
@@ -2200,7 +2216,7 @@ func (m *Mod) click(c *module.Context, id string) {
 		m.fillSSHAuthCode(c)
 	case "theme-light", "theme-dark":
 		m.setTheme(id == "theme-dark")
-	case "setting-reconnect", "setting-clipboard":
+	case "setting-reconnect", "setting-clipboard", "setting-audio":
 		m.setting(id)
 	case "setting-ssh-otp-save":
 		m.saveSSHOTPPrompts(c)

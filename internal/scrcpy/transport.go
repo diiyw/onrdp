@@ -85,7 +85,7 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 	defer cleanup("forward", "--remove", "tcp:"+port)
 
 	args := []string{"shell", "CLASSPATH=" + jar, "app_process", "/", "com.genymobile.scrcpy.Server", Version,
-		"scid=" + id, "log_level=warn", "tunnel_forward=true", "audio=false", "send_device_meta=false", "video_codec=h264",
+		"scid=" + id, "log_level=warn", "tunnel_forward=true", "audio=" + strconv.FormatBool(!target.Audio.Disabled), "audio_codec=raw", "send_device_meta=false", "video_codec=h264",
 		"display_id=" + strconv.Itoa(target.DisplayID), "clipboard_autosync=" + strconv.FormatBool(s.clipboard)}
 	if target.Video.BitRateKbps != 0 {
 		bitRate := uint64(target.Video.BitRateKbps) * bitsPerKilobit
@@ -109,14 +109,38 @@ func (t Tools) stream(parent context.Context, target Target, s *Session) error {
 		return err
 	}
 	defer video.Close()
+	// scrcpy opens sockets in video, audio, control order, even when the
+	// device will subsequently report that audio capture is unavailable.
+	var sound net.Conn
+	if !target.Audio.Disabled {
+		sound, err = (&net.Dialer{}).DialContext(startup, "tcp", addr)
+		if err != nil {
+			return err
+		}
+		defer sound.Close()
+	}
 	control, err := (&net.Dialer{}).DialContext(startup, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer control.Close()
-	// Closing either channel unblocks all workers, including a stalled ReadFull.
-	stop := context.AfterFunc(ctx, func() { video.Close(); control.Close() })
+	// Closing the sockets unblocks all workers, including a stalled ReadFull.
+	stop := context.AfterFunc(ctx, func() {
+		video.Close()
+		control.Close()
+		if sound != nil {
+			sound.Close()
+		}
+	})
 	defer stop()
+	if sound != nil {
+		workers.Go(func() {
+			stream := target.Audio.Open()
+			defer stream.Close()
+			defer sound.Close()
+			s.readAudio(sound, stream)
+		})
+	}
 	workers.Go(func() { s.receiveControl(control); cancel() })
 	workers.Go(func() { s.writeControl(ctx, control); cancel() })
 	workers.Go(func() { t.watchInputFocus(ctx, target, s) })

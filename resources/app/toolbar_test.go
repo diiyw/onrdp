@@ -10,6 +10,7 @@ import (
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
 	"github.com/onix-engine/onix/ui"
+	"onrdp/internal/audio"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/scrcpy"
 )
@@ -147,6 +148,8 @@ func TestToolbarBlocksRemoteButtonsAndReleasesExistingDrags(t *testing.T) {
 func TestAndroidToolbarFitsTwoAppScreens(t *testing.T) {
 	for _, width := range []int{420, 640, 1024} {
 		c, m := mountFixtureSize(t, width, 700)
+		m.sound = audio.NewControl(false)
+		m.status.AudioAvailable = true
 		m.mirror = &androidMirror{androidTabList: androidTabList{display: 15,
 			displays: []scrcpy.Display{{ID: 0}, {ID: 7, App: "first.app", TaskID: 11}, {ID: 15, App: "second.app", TaskID: 13}},
 		}}
@@ -270,5 +273,56 @@ func TestToolbarIconsSurviveLocalizationAndFullscreen(t *testing.T) {
 				t.Fatalf("%s: %s icon erased by text binding", language, item.id)
 			}
 		}
+	}
+}
+
+func TestRemoteSoundToolbar(t *testing.T) {
+	c, m := mountFixtureSize(t, 640, 700)
+	m.click(c, "setting-audio")
+	if !m.vault.Settings().MuteAudio {
+		t.Fatal("default mute not saved")
+	}
+	m.sound = audio.NewControl(m.vault.Settings().MuteAudio)
+	m.mirror = &androidMirror{}
+	m.route("rdp")
+	if _, hidden := attribute(c, "rdp-audio-toggle", "hidden"); !hidden {
+		t.Fatal("sound shown before negotiation")
+	}
+	m.status = rdpclient.Snapshot{State: rdpclient.StateConnected, AudioAvailable: true}
+	m.renderToolbar()
+	for i := range 3 {
+		muted := i%2 == 0
+		if m.sound.Muted() != muted || !m.vault.Settings().MuteAudio {
+			t.Fatal("session mute changed the default")
+		}
+		if err := c.Content().SyncHTML(); err != nil {
+			t.Fatal(err)
+		}
+		if !visible(m.node("rdp-audio-toggle")) {
+			t.Fatal("no audio control")
+		}
+		action, icon := "关闭声音", "sound"
+		if muted {
+			action, icon = "开启声音", "muted"
+		}
+		if got, _ := attribute(c, "rdp-audio-toggle", "title"); got != m.tr(action) {
+			t.Fatalf("tooltip %q", got)
+		}
+		for _, suffix := range []string{"", "-dark"} {
+			if got, _ := attribute(c, "rdp-audio-icon"+suffix, "src"); got != "icons/toolbar-"+icon+suffix+".svg" {
+				t.Fatal(got)
+			}
+		}
+		m.click(c, "rdp-audio-toggle")
+	}
+	m.mirror = nil
+	m.ssh = &sshTerminal{}
+	m.renderToolbar()
+	m.ssh = nil
+	if err := c.Content().SyncHTML(); err != nil {
+		t.Fatal(err)
+	}
+	if visible(m.node("rdp-audio-toggle")) {
+		t.Fatal("audio control visible on SSH")
 	}
 }

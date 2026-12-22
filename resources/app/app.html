@@ -433,6 +433,7 @@ h3{font-size:14px}
   <div id="rdp-tools" class="rdp-tools">
    <div id="android-tabs" class="tab-list android-tabs" role="tablist" aria-label="Android 投屏" hidden></div>
    <button id="rdp-info-toggle" aria-label="连接信息" title="连接信息" aria-pressed="false" aria-controls="rdp-info"><img class="icon-light" src="icons/toolbar-info.svg" alt=""><img class="icon-dark" src="icons/toolbar-info-dark.svg" alt=""></button>
+   <button id="rdp-audio-toggle" hidden aria-label="关闭声音" title="关闭声音"><img class="icon-light" id="rdp-audio-icon" src="icons/toolbar-sound.svg" alt=""><img class="icon-dark" id="rdp-audio-icon-dark" src="icons/toolbar-sound-dark.svg" alt=""></button>
    <button id="rdp-fullscreen" aria-label="全屏" title="全屏"><img class="icon-light" id="rdp-fullscreen-icon" src="icons/toolbar-fullscreen.svg" alt=""><img class="icon-dark" id="rdp-fullscreen-icon-dark" src="icons/toolbar-fullscreen-dark.svg" alt=""></button>
    <button id="rdp-reconnect" aria-label="重连" title="重连"><img class="icon-light" src="icons/toolbar-reconnect.svg" alt=""><img class="icon-dark" src="icons/toolbar-reconnect-dark.svg" alt=""></button>
    <button id="sftp-toggle" hidden aria-label="远程文件" title="远程文件" aria-pressed="false" aria-controls="sftp-panel"><img class="icon-light" src="icons/toolbar-folder.svg" alt=""><img class="icon-dark" src="icons/toolbar-folder-dark.svg" alt=""></button>
@@ -488,6 +489,7 @@ h3{font-size:14px}
  <div class="group-title" id="l10n-8">连接</div><div class="settings-group">
  <div class="setting"><div class="setting-copy"><button id="setting-reconnect" class="toggle" role="checkbox" aria-label="自动重连" aria-checked="true" aria-describedby="l10n-11"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="l10n-10">自动重连</span></button><p id="l10n-11">网络恢复后重新连接服务器</p></div></div>
  <div class="setting"><div class="setting-copy"><button id="setting-clipboard" class="toggle" role="checkbox" aria-label="剪贴板同步" aria-checked="true" aria-describedby="l10n-31"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="l10n-30">剪贴板同步</span></button><p id="l10n-31">允许在本机与远程桌面之间复制文本</p></div></div>
+ <div class="setting"><div class="setting-copy"><button id="setting-audio" class="toggle" role="checkbox" aria-label="播放远程声音" aria-checked="true" aria-describedby="setting-audio-help"><span class="check-box" aria-hidden="true"><span>✓</span></span><span id="setting-audio-label">播放远程声音</span></button><p id="setting-audio-help">新连接默认播放远程设备的声音，可在工具条中切换</p></div></div>
  <div class="setting"><div class="setting-copy"><span id="l10n-32">适应窗口</span><p id="l10n-33">仅在本地等比缩放，完整显示远程桌面，不随窗口更改远程分辨率。</p></div></div>
  <div class="setting"><div class="setting-copy form-section ssh-scrollback-form">
   <label id="setting-ssh-scrollback-label" for="setting-ssh-scrollback">SSH 滚动历史行数</label>

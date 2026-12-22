@@ -11,19 +11,21 @@ import (
 	"strconv"
 	"strings"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 )
 
 // RFB 3.3, 3.7 and 3.8 wire formats are defined in RFC 6143.
 const (
-	rfbNone           = 1
-	rfbPassword       = 2
-	rfbRaw      int32 = 0
-	rfbCopyRect int32 = 1
-	rfbHextile  int32 = 5
-	rfbTight    int32 = 7
-	rfbZRLE     int32 = 16
-	rfbSize     int32 = -223
+	rfbNone            = 1
+	rfbPassword        = 2
+	rfbRaw       int32 = 0
+	rfbCopyRect  int32 = 1
+	rfbHextile   int32 = 5
+	rfbTight     int32 = 7
+	rfbZRLE      int32 = 16
+	rfbSize      int32 = -223
+	rfbQEMUAudio int32 = -259
 
 	maxVNCText = 1 << 20
 )
@@ -83,6 +85,9 @@ func (c *vncConnection) initialize(password string, preferRaw bool) (int, int, e
 	encodings := []int32{rfbCopyRect, rfbTight, rfbZRLE, rfbHextile, rfbRaw, rfbSize}
 	if preferRaw {
 		encodings = []int32{rfbCopyRect, rfbRaw, rfbTight, rfbZRLE, rfbHextile, rfbSize}
+	}
+	if c.audio != nil {
+		encodings = append(encodings, rfbQEMUAudio)
 	}
 	message := binary.BigEndian.AppendUint16([]byte{2, 0}, uint16(len(encodings)))
 	for _, encoding := range encodings {
@@ -241,7 +246,7 @@ func (s *vncSession) receive(c *vncConnection) error {
 		}
 		switch message {
 		case 0: // FramebufferUpdate
-			resized, err := s.readUpdate(c.reader, c.pixelFormat, &scratch)
+			resized, err := s.readUpdate(c, &scratch)
 			if err != nil {
 				return err
 			}
@@ -254,6 +259,10 @@ func (s *vncSession) receive(c *vncConnection) error {
 				return err
 			}
 			if _, err := io.CopyN(io.Discard, c.reader, int64(binary.BigEndian.Uint16(header[3:]))*6); err != nil {
+				return err
+			}
+		case 255:
+			if err := c.readAudio(); err != nil {
 				return err
 			}
 		case 2: // Bell has no payload.
@@ -294,7 +303,49 @@ func (s *vncSession) requestNextUpdate(c *vncConnection, incremental bool) error
 	}
 }
 
-func (s *vncSession) readUpdate(r io.Reader, format vncPixelFormat, scratch *[]byte) (bool, error) {
+// Only a QEMU server with an audio backend acknowledges the pseudo-encoding.
+// SetFormat (signed LE 16-bit stereo) must precede Enable.
+func (c *vncConnection) enableAudio() error {
+	if c.audio == nil || c.audioEnabled {
+		return nil
+	}
+	msg := binary.BigEndian.AppendUint32([]byte{255, 1, 0, 2, 3, 2}, audio.Rate)
+	c.audioEnabled = true
+	return c.writeMessage(append(msg, 255, 1, 0, 0))
+}
+
+func (c *vncConnection) readAudio() error {
+	var header [7]byte
+	if _, err := io.ReadFull(c.reader, header[:3]); err != nil {
+		return err
+	}
+	if !c.audioEnabled || header[0] != 1 {
+		return fmt.Errorf("VNC: unexpected QEMU extension")
+	}
+	switch binary.BigEndian.Uint16(header[1:]) {
+	case 0, 1:
+		return nil // End, Begin
+	case 2:
+		if _, err := io.ReadFull(c.reader, header[3:]); err != nil {
+			return err
+		}
+		size := binary.BigEndian.Uint32(header[3:])
+		if size > 1<<20 || size%audio.FrameBytes != 0 {
+			return fmt.Errorf("VNC: invalid audio length %d", size)
+		}
+		pcm := make([]byte, size)
+		if _, err := io.ReadFull(c.reader, pcm); err != nil {
+			return err
+		}
+		c.audio.WritePCM(pcm)
+		return nil
+	default:
+		return fmt.Errorf("VNC: unknown audio message")
+	}
+}
+
+func (s *vncSession) readUpdate(c *vncConnection, scratch *[]byte) (bool, error) {
+	r, format := c.reader, c.pixelFormat
 	var header [12]byte
 	if _, err := io.ReadFull(r, header[:3]); err != nil {
 		return false, err
@@ -308,6 +359,17 @@ func (s *vncSession) readUpdate(r io.Reader, format vncPixelFormat, scratch *[]b
 		width := int(binary.BigEndian.Uint16(header[4:]))
 		height := int(binary.BigEndian.Uint16(header[6:]))
 		encoding := int32(binary.BigEndian.Uint32(header[8:]))
+		if encoding == rfbQEMUAudio {
+			if err := c.enableAudio(); err != nil {
+				return false, err
+			}
+			s.owner.mu.Lock()
+			if s.owner.rdp == s {
+				s.owner.audioAvailable = c.audioEnabled
+			}
+			s.owner.mu.Unlock()
+			continue
+		}
 		if encoding == rfbSize {
 			if err := checkVNCSize(width, height); err != nil {
 				return false, err

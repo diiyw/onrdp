@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"onrdp/internal/audio"
 )
 
 const vncTimeout = 10 * time.Second
@@ -47,6 +49,8 @@ type vncConnection struct {
 	writerDone     chan struct{}
 	clipboard      bool
 	pixelFormat    vncPixelFormat
+	audio          *audio.Stream
+	audioEnabled   bool
 
 	// Input state is guarded by the session's inputMu and reset on reconnect.
 	keys     map[Key]uint32
@@ -91,6 +95,7 @@ func (s *vncSession) run(cfg Config) {
 		retry := cfg.Reconnect && everConnected && retryable
 		c.err = err
 		c.pending, c.hasPending = "", false
+		c.audioAvailable = false
 		if retry {
 			c.state = StateConnecting
 		} else {
@@ -137,8 +142,10 @@ func (s *vncSession) attempt(cfg Config) (bool, error) {
 		Conn: socket, reader: bufio.NewReaderSize(vncReader{socket, s.owner}, 32*1024),
 		outgoing: make(chan []byte, 256), keys: make(map[Key]uint32), clipboard: cfg.Clipboard,
 		pixelFormat: vncFormatForQuality(cfg.Quality),
+		audio:       cfg.Audio.Open(),
 		writerDone:  make(chan struct{}),
 	}
+	defer conn.audio.Close()
 	var updateInterval time.Duration
 	if rate := min(cfg.VNCUpdateRate, MaxVNCUpdateRate); rate > 0 {
 		updateInterval = time.Second / time.Duration(rate)

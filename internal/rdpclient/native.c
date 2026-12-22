@@ -17,6 +17,7 @@
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/rdpsnd.h>
 #include <freerdp/client/rdpgfx.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
@@ -24,12 +25,14 @@
 #include <freerdp/settings.h>
 #include <freerdp/event.h>
 #include <freerdp/error.h>
+#include <winpr/cast.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 #include <winpr/clipboard.h>
 
 extern void goRDPFrame(uintptr_t, void*, int, int, int, int, int, int, int, int, const char*);
 extern int goRDPDial(uintptr_t, char*, int);
+extern void goRDPAudio(uintptr_t, void*, size_t, uint32_t, uint32_t, uint32_t, uint32_t);
 extern void goRDPReady(uintptr_t);
 extern int goRDPInput(uintptr_t, onrdp_context*, uint64_t);
 extern void goRDPClipboard(uintptr_t, void*, int);
@@ -365,7 +368,7 @@ static int dial_forwarded(rdpContext* base, rdpSettings* settings, const char* h
 onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     const char* user, const char* password, const char* domain,
     int width, int height, int clipboard, int console, int color_depth, int reduced_effects,
-    int hardware_decode, int forwarded) {
+    int hardware_decode, int forwarded, int playback) {
     freerdp* instance = freerdp_new();
     if (!instance) return NULL;
     instance->ContextSize = sizeof(onrdp_context);
@@ -430,7 +433,13 @@ onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     SET(bool, DynamicResolutionUpdate, TRUE);
     SET(bool, RedirectClipboard, clipboard);
     SET(bool, ConsoleSession, console);
-    SET(bool, AudioPlayback, FALSE);
+    SET(bool, AudioPlayback, playback);
+    SET(bool, RemoteConsoleAudio, FALSE);
+    if (playback) {
+        const char* const args[] = { RDPSND_CHANNEL_NAME, "sys:onrdp" };
+        if (!freerdp_client_add_static_channel(s, ARRAYSIZE(args), args) ||
+            !freerdp_client_add_dynamic_channel(s, ARRAYSIZE(args), args)) goto fail;
+    }
     SET(bool, AudioCapture, FALSE);
     SET(bool, RedirectDrives, FALSE);
     SET(bool, RedirectPrinters, FALSE);
@@ -515,6 +524,71 @@ int onrdp_clipboard(onrdp_context* ctx, const uint8_t* text, size_t length) {
     return status == CHANNEL_RC_OK;
 }
 
+/* Supply an RDPSND device for both channel variants. This keeps the output
+ * per session, including when the session belongs to a relay viewer. */
+typedef struct {
+    rdpsndDevicePlugin base;
+    uintptr_t handle;
+    UINT32 rate, channels, bits, volume;
+} onrdp_sound;
+
+static BOOL sound_supported(rdpsndDevicePlugin* dev, const AUDIO_FORMAT* f) {
+    return f->wFormatTag == WAVE_FORMAT_PCM &&
+           (f->wBitsPerSample == 8 || f->wBitsPerSample == 16 ||
+            f->wBitsPerSample == 24 || f->wBitsPerSample == 32) &&
+           (f->nChannels == 1 || f->nChannels == 2);
+}
+
+static BOOL sound_open(rdpsndDevicePlugin* dev, const AUDIO_FORMAT* f, UINT32 latency) {
+    onrdp_sound* sound = (onrdp_sound*)dev;
+    sound->rate = f->nSamplesPerSec;
+    sound->channels = f->nChannels;
+    sound->bits = f->wBitsPerSample;
+    return TRUE;
+}
+
+static UINT32 sound_volume(rdpsndDevicePlugin* dev) {
+    return ((onrdp_sound*)dev)->volume;
+}
+
+static BOOL sound_set_volume(rdpsndDevicePlugin* dev, UINT32 volume) {
+    ((onrdp_sound*)dev)->volume = volume;
+    return TRUE;
+}
+
+static UINT sound_play(rdpsndDevicePlugin* dev, const BYTE* data, size_t size) {
+    onrdp_sound* sound = (onrdp_sound*)dev;
+    goRDPAudio(sound->handle, (void*)data, size, sound->rate, sound->channels, sound->bits, sound->volume);
+    return 40; /* Device and mixer buffering in milliseconds. */
+}
+
+static void sound_free(rdpsndDevicePlugin* dev) {
+    free(dev);
+}
+
+static UINT VCAPITYPE sound_entry(PFREERDP_RDPSND_DEVICE_ENTRY_POINTS entry) {
+    onrdp_context* ctx = (onrdp_context*)freerdp_rdpsnd_get_context(entry->rdpsnd);
+    if (!ctx) return CHANNEL_RC_INITIALIZATION_ERROR;
+    onrdp_sound* sound = calloc(1, sizeof(*sound));
+    if (!sound) return CHANNEL_RC_NO_MEMORY;
+    sound->handle = ctx->handle;
+    sound->volume = UINT32_MAX;
+    sound->base.FormatSupported = sound_supported;
+    sound->base.Open = sound_open;
+    sound->base.GetVolume = sound_volume;
+    sound->base.SetVolume = sound_set_volume;
+    sound->base.Play = sound_play;
+    sound->base.Free = sound_free;
+    entry->pRegisterRdpsndDevice(entry->rdpsnd, &sound->base);
+    return CHANNEL_RC_OK;
+}
+
+static PVIRTUALCHANNELENTRY load_addin(LPCSTR name, LPCSTR subsystem, LPCSTR type, DWORD flags) {
+    if (name && subsystem && !strcmp(name, RDPSND_CHANNEL_NAME) && !strcmp(subsystem, "onrdp"))
+        return WINPR_FUNC_PTR_CAST(&sound_entry, PVIRTUALCHANNELENTRY);
+    return freerdp_channels_load_static_addin_entry(name, subsystem, type, flags);
+}
+
 void onrdp_init(void) {
-    freerdp_register_addin_provider(freerdp_channels_load_static_addin_entry, 0);
+    freerdp_register_addin_provider(load_addin, 0);
 }

@@ -13,7 +13,7 @@ typedef struct onrdp_context onrdp_context;
 onrdp_context* onrdp_new(uintptr_t handle, const char* host, int port,
     const char* user, const char* password, const char* domain,
     int width, int height, int clipboard, int console, int color_depth, int reduced_effects,
-    int hardware_decode, int forwarded);
+    int hardware_decode, int forwarded, int playback);
 int onrdp_loopback_socket(int port, int* peer_port);
 void onrdp_close_socket(int fd);
 int onrdp_run(onrdp_context* ctx);

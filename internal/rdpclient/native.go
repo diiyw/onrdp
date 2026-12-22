@@ -43,6 +43,7 @@ type inputEvent struct {
 // The Go framebuffer belongs to paintMu and survives native disconnect teardown.
 type nativeSession struct {
 	owner         *Client
+	audio         *rdpAudio
 	ctx           context.Context
 	cancel        context.CancelFunc
 	dial          func(context.Context, string) (net.Conn, error)
@@ -72,7 +73,7 @@ func (s *nativeSession) run(cfg Config) {
 	defer s.cancel()
 	s.dial = cfg.Dial
 	defer func() { s.dial = nil }()
-	// Callbacks and input dispatch stay on the worker's native thread.
+	// Graphics and input dispatch stay on the worker thread. RDPSND has its own workers.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	initializeFreeRDP.Do(func() { C.onrdp_init() })
@@ -133,13 +134,15 @@ func (s *nativeSession) desktopResolution(cfg Config) (int, int) {
 
 func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	cfg.Width, cfg.Height = s.desktopResolution(cfg)
+	s.audio = &rdpAudio{output: cfg.Audio.Open()}
+	defer s.audio.output.Close()
 	handle := cgo.NewHandle(s)
 	defer handle.Delete()
 	host, user, password, domain := C.CString(cfg.Host), C.CString(cfg.Username), C.CString(cfg.Password), C.CString(cfg.Domain)
 	ctx := C.onrdp_new(C.uintptr_t(handle), host, C.int(clamp(cfg.Port, 1, 65535)), user, password, domain,
 		C.int(cfg.Width), C.int(cfg.Height), boolInt(cfg.Clipboard), boolInt(cfg.Console),
 		C.int(cfg.Quality.colorDepth()), boolInt(cfg.RDPEffects.reduced(cfg.Quality)),
-		boolInt(!cfg.RDPBitmapOnly && os.Getenv("ONRDP_HW_DECODE") != "0"), boolInt(cfg.Dial != nil))
+		boolInt(!cfg.RDPBitmapOnly && os.Getenv("ONRDP_HW_DECODE") != "0"), boolInt(cfg.Dial != nil), boolInt(!cfg.Audio.Disabled))
 	C.free(unsafe.Pointer(host))
 	C.free(unsafe.Pointer(user))
 	C.free(unsafe.Pointer(password))
@@ -177,6 +180,15 @@ func (s *nativeSession) attempt(cfg Config) (error, bool, bool) {
 	connected := c.rdp == s && c.state == StateConnected
 	c.mu.Unlock()
 	return err, connected, retryable
+}
+
+//export goRDPAudio
+func goRDPAudio(handle C.uintptr_t, ptr unsafe.Pointer, n C.size_t, rate, channels, bits, volume C.uint32_t) {
+	if ptr == nil || n == 0 || n > 1<<20 {
+		return
+	}
+	s := cgo.Handle(handle).Value().(*nativeSession)
+	s.audio.play(unsafe.Slice((*byte)(ptr), int(n)), int(rate), int(channels), int(bits), uint32(volume))
 }
 
 //export goRDPDial

@@ -8,6 +8,7 @@ import (
 	"github.com/onix-engine/onix/module"
 	"github.com/onix-engine/onix/scene"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 	"onrdp/internal/rdpclient"
 	"onrdp/internal/store"
@@ -70,6 +71,7 @@ func (m *Mod) openHost(id string) {
 		}
 	}
 	tab := &connectionTab{
+		sound:      audio.NewControl(m.vault.Settings().MuteAudio),
 		selected:   id,
 		relayHost:  remote,
 		badgeColor: m.nextBadgeColor(),

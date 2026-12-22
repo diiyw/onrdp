@@ -247,3 +247,27 @@ func TestVideoCodecNegotiation(t *testing.T) {
 		conn.Close()
 	}
 }
+
+func TestDesktopAudioFraming(t *testing.T) {
+	pcm := []byte{1, 2, 3, 4}
+	for _, tc := range []struct {
+		enabled bool
+		length  uint32
+		valid   bool
+	}{
+		{true, 4, true}, {false, 4, false}, {true, 0, false}, {true, 3, false}, {true, 1 << 20, false}, {true, tileFlag | 4, false},
+	} {
+		data := binary.BigEndian.AppendUint32(nil, audioFlag|tc.length)
+		data = append(data, pcm...)
+		c := Conn{audio: tc.enabled, reader: bufio.NewReader(bytes.NewReader(data))}
+		u := Update{Video: []byte{1}}
+		err := c.ReceiveDesktop(&u)
+		if tc.valid {
+			if err != nil || u.WireBytes != 8 || !bytes.Equal(u.Audio, pcm) || u.Video != nil {
+				t.Fatalf("update %+v, %v", u, err)
+			}
+		} else if !errors.Is(err, errPacket) {
+			t.Fatalf("invalid packet %+v: %v", tc, err)
+		}
+	}
+}

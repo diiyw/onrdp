@@ -189,6 +189,7 @@ const MaxSSHScrollbackLines = 5000
 
 // Settings are app-wide preferences, kept in the same vault as the hosts.
 type Settings struct {
+	MuteAudio          bool          `json:"muteAudio,omitempty"`
 	DarkTheme          bool          `json:"darkTheme,omitempty"`
 	Language           string        `json:"language,omitempty"`
 	Reconnect          bool          `json:"reconnect"`

@@ -78,3 +78,60 @@ pub unsafe extern "C" fn onrdp_rustdesk_fallback_v1(id: *const [u8; 16], display
         crate::client::onrdp_fallback(&session, display);
     }
 }
+
+// A relay has no playback device. Decode Opus on the media worker directly
+// into the same 48 kHz stereo PCM used by the other OnRDP transports.
+#[derive(Clone, Copy)]
+pub(crate) struct Audio {
+    port: u64,
+    sink: extern "C" fn(u64, *const i16, usize),
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn onrdp_rustdesk_audio_v1(
+    id: *const [u8; 16],
+    port: u64,
+    sink: extern "C" fn(u64, *const i16, usize),
+) -> u32 {
+    if id.is_null() {
+        return 0;
+    }
+    let Some(session) = sessions::get_session_by_session_id(&Uuid::from_bytes(*id)) else {
+        return 0;
+    };
+    session.lc.write().unwrap().onrdp_audio = Some(Audio { port, sink });
+    1
+}
+
+pub(crate) fn audio_thread(output: Option<Audio>) -> crate::client::MediaSender {
+    use crate::client::MediaData;
+    use magnum_opus::{Channels, Decoder};
+
+    let Some(output) = output else {
+        return crate::client::start_audio_thread();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut decoder = None;
+        let mut pcm = vec![0i16; 5760 * 2]; // Maximum 120 ms Opus packet.
+        while let Ok(message) = rx.recv() {
+            match message {
+                MediaData::AudioFormat(f) => {
+                    decoder = match f.channels {
+                        1 | 2 => Decoder::new(48000, Channels::Stereo).ok(),
+                        _ => None,
+                    };
+                }
+                MediaData::AudioFrame(frame) => {
+                    if let Some(decoder) = decoder.as_mut() {
+                        if let Ok(n) = decoder.decode(&frame.data, &mut pcm, false) {
+                            (output.sink)(output.port, pcm.as_ptr(), n * 2);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    tx
+}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"onrdp/internal/audio"
 	"onrdp/internal/i18n"
 )
 
@@ -33,11 +34,12 @@ const (
 	writeTimeout     = 15 * time.Second
 	MaxPacket        = 2 << 20
 	// Only desktop clients opting in can receive binary records. JSON
-	// lengths never set the three high bits. Each record uses at most one flag.
-	hevcFlag = 1 << 29
-	tileFlag = 1 << 30
-	h264Flag = 1 << 31
-	maxVideo = 32 << 20
+	// lengths never set the four high bits. Each record uses at most one flag.
+	audioFlag = 1 << 28
+	hevcFlag  = 1 << 29
+	tileFlag  = 1 << 30
+	h264Flag  = 1 << 31
+	maxVideo  = 32 << 20
 )
 
 var (
@@ -61,6 +63,7 @@ type Catalog struct {
 }
 
 type request struct {
+	Audio           bool `json:",omitempty"`
 	WindowsSessions bool `json:",omitempty"`
 	BinaryTiles     bool `json:",omitempty"`
 	HEVC            bool `json:",omitempty"`
@@ -76,6 +79,7 @@ type response struct {
 }
 
 type Conn struct {
+	audio           bool
 	windowsSessions bool
 	binaryTiles     bool
 	hevc            bool
@@ -99,6 +103,8 @@ func (c *Conn) SupportsJumpKeyPrompt() bool { return c.jumpKeyPrompt }
 func (c *Conn) SupportsWindowsSessions() bool { return c.windowsSessions }
 
 func (c *Conn) SupportsBinaryTiles() bool { return c.binaryTiles }
+
+func (c *Conn) SupportsAudio() bool { return c.audio }
 
 func (c *Conn) SupportsHEVC() bool { return c.hevc }
 
@@ -135,6 +141,18 @@ func (c *Conn) Send(v any) error {
 		return errPacket
 	}
 	return c.write(binary.BigEndian.AppendUint32(nil, uint32(len(data))), data)
+}
+
+// Audio records contain only signed 16-bit stereo PCM at 48 kHz.
+func (c *Conn) validAudio(n uint32) bool {
+	return c.audio && n > 0 && n <= audio.MaxPacket && n%audio.FrameBytes == 0
+}
+
+func (c *Conn) SendAudio(pcm []byte) error {
+	if len(pcm) > audio.MaxPacket || !c.validAudio(uint32(len(pcm))) {
+		return errPacket
+	}
+	return c.write(binary.BigEndian.AppendUint32(nil, audioFlag|uint32(len(pcm))), pcm)
 }
 
 // SendH264 sends an access unit without JSON or base64 expansion.
@@ -188,6 +206,16 @@ func (c *Conn) receive(v any, limit int, desktop *Update) error {
 		return err
 	}
 	n := binary.BigEndian.Uint32(header[:])
+	if n&audioFlag != 0 {
+		n &^= audioFlag
+		if desktop == nil || !c.validAudio(n) {
+			return errPacket
+		}
+		desktop.WireBytes = uint64(n) + 4
+		desktop.Audio = make([]byte, n)
+		_, err := io.ReadFull(c.reader, desktop.Audio)
+		return err
+	}
 	if n&tileFlag != 0 {
 		if !c.binaryTiles || desktop == nil {
 			return errPacket
@@ -402,6 +430,7 @@ func (s *Server) handle(raw *quic.Conn, sessions chan struct{}, token [32]byte, 
 		return
 	}
 	_ = stream.SetReadDeadline(time.Time{})
+	c.audio = req.Audio
 	c.binaryTiles = req.BinaryTiles
 	c.hevc = req.HEVC
 	c.h264 = req.H264
@@ -440,7 +469,7 @@ func (p Peer) OpenDesktop(ctx context.Context, id string, h264 bool) (*Conn, err
 }
 
 func (p Peer) OpenVideo(ctx context.Context, id string, h264, hevc bool) (*Conn, error) {
-	return p.openSession(ctx, request{HostID: id, H264: h264, HEVC: hevc, BinaryTiles: true, WindowsSessions: true})
+	return p.openSession(ctx, request{HostID: id, H264: h264, HEVC: hevc, Audio: true, BinaryTiles: true, WindowsSessions: true})
 }
 
 func (p Peer) openSession(ctx context.Context, req request) (*Conn, error) {
@@ -546,6 +575,7 @@ func (p Peer) open(ctx context.Context, req request) (*Conn, response, error) {
 		return nil, reply, ErrConnection
 	}
 	_ = stream.SetReadDeadline(time.Time{})
+	conn.audio = req.Audio
 	conn.binaryTiles = req.BinaryTiles
 	conn.hevc = req.HEVC
 	conn.h264 = req.H264

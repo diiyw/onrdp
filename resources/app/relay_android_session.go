@@ -26,14 +26,15 @@ type relayAndroid struct {
 	modifiers    map[input.KeyCode]bool
 }
 
-func newRelayAndroid(h store.Host, wake func(), clipboard bool, video chan<- scrcpy.VideoPacket) (remoteClient, error) {
+func newRelayAndroid(h store.Host, wake func(), cfg rdpclient.Config, video chan<- scrcpy.VideoPacket) (remoteClient, error) {
 	mirror, err := newAndroidMirror(h)
 	if err != nil {
 		return nil, err
 	}
 	mirror.forwardH264 = video
-	mirror.startRun(clipboard, wake)
-	return &relayAndroid{mirrorRun: mirror.run, mirror: mirror, clipboard: clipboard, wake: wake,
+	mirror.audio = cfg.Audio
+	mirror.startRun(cfg.Clipboard, wake)
+	return &relayAndroid{mirrorRun: mirror.run, mirror: mirror, clipboard: cfg.Clipboard, wake: wake,
 		sentApps: make(map[string]bool), modifiers: make(map[input.KeyCode]bool)}, nil
 }
 
@@ -181,7 +182,7 @@ func (a *relayAndroid) Status() rdpclient.Snapshot {
 	if w == 0 || h == 0 {
 		return rdpclient.Snapshot{State: rdpclient.StateConnecting}
 	}
-	return rdpclient.Snapshot{State: rdpclient.StateConnected, Width: w, Height: h}
+	return rdpclient.Snapshot{State: rdpclient.StateConnected, Width: w, Height: h, AudioAvailable: a.native.AudioAvailable()}
 }
 
 func (a *relayAndroid) Flush() ([]rdpclient.Region, int, int, uint64) {
