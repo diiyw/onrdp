@@ -159,6 +159,8 @@ jobs:
           export PKG_CONFIG=pkg-config
           export FREERDP_RUNTIME_DIR="$(cygpath -w /ucrt64/bin)"
           pkg-config --atleast-version=3.32 freerdp3
+          # Run package initialization and native callbacks on Windows before packaging.
+          go test -count=1 . ./internal/rustdesk
           printf '%s\n' "$VERSION" > internal/update/version.txt
           python scripts/build-windows.py
       - name: Compile installer

@@ -61,7 +61,10 @@ func (c *Client) DisableVideo() {
 }
 
 var videoSessions sync.Map
-var receiveVideo = purego.NewCallback(func(port uint64, display uintptr, codec uint32, ptr *byte, n uintptr) uint32 {
+
+// Windows requires a pointer-sized callback result. The Rust v1 sink reads
+// the low 32 bits, so keep the status limited to 0 and 1.
+var receiveVideo = purego.NewCallback(func(port uint64, display uintptr, codec uint32, ptr *byte, n uintptr) uintptr {
 	value, ok := videoSessions.Load(port)
 	if !ok || (codec != videoAVC && codec != videoHEVC) || display > 65535 || ptr == nil || n == 0 || n > 32<<20 {
 		return 0
