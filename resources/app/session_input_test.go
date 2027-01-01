@@ -333,6 +333,10 @@ func TestSessionExitRestoresPointerInput(t *testing.T) {
 			if mod.page != "settings" {
 				t.Fatal("settings click stopped working after session exit")
 			}
+			click("settings-back")
+			if mod.page != "hosts" {
+				t.Fatal("could not return to the library from settings")
+			}
 			click("connect:desktop")
 			if mod.page != "hosts" {
 				t.Fatal("hosts click stopped working after session exit")

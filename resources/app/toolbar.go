@@ -58,6 +58,8 @@ var toolbarLabels = []struct{ id, key string }{
 	{"sftp-refresh", "刷新"},
 	{"sftp-close", "关闭文件面板"},
 	{"sftp-up", "上一级"},
+	{"sftp-upload-button", "上传文件"},
+	{"sftp-mkdir-button", "新建文件夹"},
 	{"sftp-cancel", "取消"},
 	{"sftp-prev", "上一页"},
 	{"sftp-next", "下一页"},

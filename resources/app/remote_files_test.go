@@ -153,7 +153,7 @@ func testRemoteFilePanel(t *testing.T, width int) {
 	} else if panel.Width != 380 || stage.Width+panel.Width != 1024 || panel.X < stage.X+stage.Width {
 		t.Fatalf("file panel %+v overlaps stage %+v", panel, stage)
 	}
-	for _, id := range []string{"sftp-title", "sftp-close", "sftp-up", "sftp-path", "sftp-scroll", "sftp-row:0", "sftp-status", "sftp-next"} {
+	for _, id := range []string{"sftp-title", "sftp-close", "sftp-up", "sftp-path", "sftp-upload-button", "sftp-mkdir-button", "sftp-scroll", "sftp-row:0", "sftp-status", "sftp-next"} {
 		node, _ := m.root.FindByID(id)
 		b, ok := node.Bounds()
 		if !ok || b.Width <= 0 || b.Height <= 0 || b.X < panel.X || b.Y < panel.Y || b.X+b.Width > panel.X+panel.Width || b.Y+b.Height > panel.Y+panel.Height {

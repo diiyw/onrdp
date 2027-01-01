@@ -160,8 +160,13 @@ func (m *Mod) activateTab(tab *connectionTab) {
 
 func (m *Mod) useTab(tab *connectionTab) {
 	if old := m.connectionTab; old != nil && old != tab && old.detached == nil && old.frame != nil {
+		if old != &m.library && slices.Contains(m.tabs, old) && old.sessionStatus().State == rdpclient.StateConnected {
+			old.preview = m.library.frame.capturePreview(old.frame)
+		}
 		old.hideFrame()
 	}
+	m.library.frame.releasePreview(tab.preview)
+	tab.preview = ""
 	m.connectionTab = tab
 	m.renderToast()
 	tab.frame.previous = m.library.frame.previous
@@ -223,6 +228,7 @@ func (m *Mod) closeTab(id string) {
 		return
 	}
 	i := slices.Index(m.tabs, tab)
+	m.library.frame.releasePreview(tab.preview)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	if tab == m.connectionTab {
 		m.showOtherTab(min(i, len(m.tabs)-1))
@@ -248,9 +254,11 @@ func (m *Mod) updateInputControl() {
 }
 
 func (m *Mod) layoutSidebar() {
-	visible := m.page != "rdp" && !m.sidebarCollapsed
+	library := m.page == "hosts" || m.page == "relay"
+	visible := library && !m.sidebarCollapsed
 	m.hide("sidebar", !visible)
-	m.hide("sidebar-toggle", m.page == "rdp")
+	m.hide("sidebar-toggle", !library)
+	m.hide("theme-toggle", m.page == "rdp")
 	m.node("shell").SetAttribute("data-sidebar", strconv.FormatBool(visible))
 	m.node("sidebar-toggle").SetAttribute("aria-expanded", strconv.FormatBool(visible))
 	label := "收起侧栏"

@@ -8,6 +8,8 @@ import (
 	"github.com/onix-engine/onix/graphics"
 	"github.com/onix-engine/onix/input"
 	htmlui "github.com/onix-engine/onix/ui/html"
+	"golang.org/x/image/draw"
+
 	"onrdp/internal/rdpclient"
 )
 
@@ -77,6 +79,7 @@ func (m *Mod) sessionCaretRect() (input.TextInputRect, bool) {
 // project provider, which keeps the bundled icons working.
 type frameTexture struct {
 	appIcons   map[string]*graphics.Texture
+	previews   map[string]*graphics.Texture
 	previous   htmlui.ImageProvider
 	texture    *graphics.Texture
 	buffer     []byte
@@ -100,10 +103,39 @@ func (f *frameTexture) ResolveHTMLImage(source string, width, height float32) (*
 	if icon := f.appIcons[source]; icon != nil {
 		return icon, true
 	}
+	if preview := f.previews[source]; preview != nil {
+		return preview, true
+	}
 	if f.previous != nil {
 		return f.previous.ResolveHTMLImage(source, width, height)
 	}
 	return nil, false
+}
+
+// Take a small, in-memory snapshot before a background tab drops its frame.
+// The launcher owns these textures, even when a tab moves to another window.
+func (f *frameTexture) capturePreview(frame *frameTexture) string {
+	w, h := frame.width, frame.height
+	if w < 1 || h < 1 || len(frame.buffer) != w*h*4 {
+		return ""
+	}
+	src := &image.RGBA{Pix: frame.buffer, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
+	scale := min(1, 320/float64(w), 168/float64(h))
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))))
+	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	if f.previews == nil {
+		f.previews = make(map[string]*graphics.Texture)
+	}
+	source := "session-preview?tab=" + frame.tabID + "&v=" + strconv.FormatUint(frame.version, 10)
+	f.previews[source] = graphics.TextureFromSharedImage(dst, graphics.TextureOptions{Usage: graphics.ResourceUsageDefault})
+	return source
+}
+
+func (f *frameTexture) releasePreview(source string) {
+	if tex := f.previews[source]; tex != nil {
+		tex.Dispose()
+		delete(f.previews, source)
+	}
 }
 
 func (f *frameTexture) appIconSource(pkg string, pixels *image.RGBA) string {
@@ -238,6 +270,9 @@ func (f *frameTexture) restoreTexture() {
 
 // Dispose releases the GPU texture when the module shuts down.
 func (f *frameTexture) Dispose() {
+	for source := range f.previews {
+		f.releasePreview(source)
+	}
 	f.releaseAppIcons()
 	f.dropFrame()
 }

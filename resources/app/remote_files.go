@@ -488,10 +488,10 @@ func (m *Mod) clickRemoteFile(c *module.Context, id string) {
 		f.action, f.err = remotefs.ListFiles, nil
 	case "sftp-up":
 		m.files.startFileRequest(remotefs.FileRequest{Dir: path.Dir(req.Dir)})
-	case "sftp-mkdir":
+	case "sftp-mkdir", "sftp-mkdir-button":
 		req.Action = remotefs.MakeDirectory
 		m.showRemoteFileDialog(c, req, "新建文件夹", "")
-	case "sftp-upload":
+	case "sftp-upload", "sftp-upload-button":
 		req.Action = remotefs.UploadFile
 		m.chooseFileTransfer(req)
 	default:
@@ -741,6 +741,9 @@ func (m *Mod) renderRemoteFiles() {
 	m.text("sftp-status", m.fileStatus(f))
 	m.hide("sftp-cancel", f.cancel == nil || (f.action != remotefs.DownloadFile && f.action != remotefs.UploadFile && f.action != remotefs.DeleteFile && f.action != remotefs.MoveFile))
 	m.hide("sftp-up", f.dir == nil)
+	hideCreate := f.dir == nil || f.driveList() || f.cancel != nil
+	m.hide("sftp-mkdir-button", hideCreate)
+	m.hide("sftp-upload-button", hideCreate)
 	m.hide("sftp-empty", f.dir == nil || len(f.dir.Entries) != 0 || f.cancel != nil)
 	m.hide("sftp-paging", f.cancel != nil || f.dir == nil || len(f.dir.Entries) <= remoteFilePageSize)
 	entry := f.selection()

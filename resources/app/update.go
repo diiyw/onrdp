@@ -137,6 +137,7 @@ func (m *Mod) renderUpdate() {
 	settings := m.node("nav-settings")
 	settings.SetAttribute("aria-label", settingsLabel)
 	settings.SetAttribute("title", settingsLabel)
+	m.hide("pref:updates", u.client == nil)
 	m.hide("updates-section", u.client == nil)
 	if u.client == nil {
 		return

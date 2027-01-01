@@ -224,10 +224,12 @@ func TestSSHCustomOTPPrompts(t *testing.T) {
 	}
 	const prompts = "Authentication token>\n[ENTER YOUR MFA CODE]:"
 	event(htmlui.EventClick, "nav-settings", "")
+	event(htmlui.EventClick, "pref:security", "")
 	event(htmlui.EventInput, "setting-ssh-otp-prompts", prompts)
 	event(htmlui.EventClick, "setting-ssh-otp-save", "")
 	event(htmlui.EventClick, "nav-home", "")
 	event(htmlui.EventClick, "nav-settings", "")
+	event(htmlui.EventClick, "pref:security", "")
 	control, ok := c.Content().HTMLControl(c.Content().Root(), "setting-ssh-otp-prompts")
 	if !ok || htmlui.ControlValue(world, control) != prompts || m.vault.Settings().SSHOTPPrompts != prompts {
 		t.Fatal("the settings editor should restore the saved prompts")

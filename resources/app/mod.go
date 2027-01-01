@@ -37,6 +37,7 @@ type connectionTab struct {
 	detached           *fullscreenSession
 	target             renderTarget
 	badgeColor         string
+	preview            string
 	client             remoteClient
 	frame              *frameTexture
 	selected           string
@@ -60,6 +61,8 @@ type Mod struct {
 	tabs                  []*connectionTab
 	resumeTab             *connectionTab
 	libraryHost           string
+	libraryAddress        string
+	libraryStates         map[string]rdpclient.State
 	libraryGroup          string
 	picker                *hostPicker
 	popupTap              popupTap
@@ -361,6 +364,14 @@ func (m *Mod) Update(c *module.Context, tick module.Tick) error {
 	m.elapsed += tick.Delta
 	if m.elapsed >= .08 {
 		m.elapsed = 0
+		if m.page == "hosts" && !m.listDirty && m.groupEdit == nil && m.hostDrag.id == "" {
+			for _, tab := range m.tabs {
+				if tab.detached == nil && m.libraryStates[tab.selected] != tab.sessionStatus().State {
+					m.listDirty, m.dirty = true, true
+					break
+				}
+			}
+		}
 		if preference := i18n.Resolve(m.vault.Settings().Language, platform.SystemLocale()); preference != m.language {
 			m.localize()
 			m.settings()
@@ -476,6 +487,9 @@ func (m *Mod) route(page string) {
 		m.useTab(&m.library)
 	}
 	m.page = page
+	if page == "settings" {
+		m.showPreferences("connection")
+	}
 	m.focusHostName = page == "edit"
 	m.focusInput = page == "rdp"
 	for _, p := range []string{"hosts", "settings", "relay", "edit", "rdp"} {
@@ -770,6 +784,7 @@ func (m *Mod) openHostEditor(c *module.Context, h store.Host, duplicate bool) {
 		m.toast(err)
 	}
 	m.syncHostFields(c)
+	m.goToSection(c, "basic")
 }
 
 // Onix retains edits to hidden controls. Load each live value once its control exists.
@@ -791,9 +806,19 @@ func (m *Mod) renderHostProtocol() {
 	if !ssh {
 		m.setSSHCredentialPicker("")
 	}
+	m.text("editor-protocol", protocolName(m.draft))
 	m.choice("protocol-ssh", ssh)
 	m.hide("ssh-port", !ssh)
 	m.hide("ssh-credentials", !ssh)
+	m.hide("ssh-authenticator", !ssh)
+	m.hide("editor-credentials", android)
+	m.hide("section:credentials", android)
+	m.hide("section:devices", !android)
+	m.hide("section:video", !android)
+	m.hide("section:authenticator", !ssh)
+	m.hide("section:jump", !m.draft.SupportsSSHJump())
+	m.hide("section:network", !rustDesk)
+	m.hide("section:display", android || ssh)
 	m.hide("ssh-jump", !m.draft.SupportsSSHJump())
 	m.renderJumpFields()
 	m.renderSSHCredentials()
@@ -819,6 +844,7 @@ func (m *Mod) renderHostProtocol() {
 		displayTitle = "显示"
 	}
 	m.text("l10n-34", m.tr(displayTitle))
+	m.text("section-display-label", m.tr(displayTitle))
 	m.renderQuality()
 	m.renderRustDeskCopyButton()
 	m.hide("desktop-address-fields", !rdp && !vnc && !ssh)
@@ -1254,6 +1280,8 @@ func (m *Mod) launcherKeys(c *module.Context) {
 			m.cancelHostDrag()
 		case m.page == "edit":
 			m.click(c, "edit-cancel")
+		case m.page == "settings":
+			m.click(c, "settings-back")
 		}
 		return
 	}
@@ -1926,6 +1954,15 @@ func (m *Mod) click(c *module.Context, id string) {
 	}
 	if prefix, value, ok := strings.Cut(id, ":"); ok {
 		switch prefix {
+		case "pref":
+			m.showPreferences(value)
+			if err := c.Content().SyncHTML(); err != nil {
+				m.toast(err)
+				return
+			}
+			m.syncPreferenceFields(c, value)
+		case "section":
+			m.goToSection(c, value)
 		case "confirm-windows":
 			m.chooseWindowsSession(value)
 		case "group":
@@ -1955,7 +1992,7 @@ func (m *Mod) click(c *module.Context, id string) {
 				m.clearSecrets(c)
 			}
 			m.resetInput(c)
-		case "tab":
+		case "tab", "session":
 			if tab := m.tabFor(value); tab != nil {
 				wasActive := tab == m.connectionTab
 				m.activateTab(tab)
@@ -2032,6 +2069,20 @@ func (m *Mod) click(c *module.Context, id string) {
 		if m.page == "hosts" && !m.relayBrowser.visible {
 			m.requestHostDelete(m.libraryHost)
 		}
+	case "copy-address":
+		if m.page == "hosts" && m.libraryAddress != "" && m.host != nil && m.host.SetClipboardText != nil {
+			m.host.SetClipboardText(m.libraryAddress, func(ok bool) {
+				if ok {
+					m.showToast(m.tr("已复制地址"))
+				} else {
+					m.toast(i18n.NewError("无法复制地址"))
+				}
+			})
+		}
+	case "settings-back":
+		m.route("hosts")
+	case "theme-toggle":
+		m.setTheme(!m.vault.Settings().DarkTheme)
 	case "detail-connect":
 		m.openHost(m.libraryHost)
 	case "nav-settings":
@@ -2081,6 +2132,7 @@ func (m *Mod) click(c *module.Context, id string) {
 			m.draft.Protocol = store.RustDesk
 		}
 		m.renderHostProtocol()
+		m.goToSection(c, "basic")
 	case "android-refresh":
 		m.refreshAndroidDevices()
 	case "android-serial", "android-wireless":

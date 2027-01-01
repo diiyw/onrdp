@@ -11,6 +11,7 @@ import (
 	"github.com/onix-engine/onix/module"
 	"github.com/rivo/uniseg"
 
+	"onrdp/internal/rdpclient"
 	"onrdp/internal/store"
 )
 
@@ -48,6 +49,16 @@ func (m *Mod) renderLists() {
 		selected = first
 	}
 	m.libraryHost = selected.ID
+	m.libraryStates = make(map[string]rdpclient.State, len(m.tabs))
+	for _, tab := range m.tabs {
+		if m.page == "hosts" && tab.detached == nil {
+			m.libraryStates[tab.selected] = tab.sessionStatus().State
+			if tab.preview != "" && m.libraryStates[tab.selected] != rdpclient.StateConnected {
+				m.library.frame.releasePreview(tab.preview)
+				tab.preview = ""
+			}
+		}
+	}
 	m.renderHostTree(groups, selected)
 
 	m.text("host-count", m.tr("%d 台主机", count))
@@ -63,17 +74,34 @@ func (m *Mod) renderLists() {
 	if relayed && m.relayBrowser.connection != nil {
 		m.text("host-relay-source", m.tr("经由 %s", m.relayBrowser.connection.peer.Address))
 	}
+	m.libraryAddress = ""
 	if count > 0 {
-		protocol := strings.ToUpper(selected.Protocol)
+		protocol := protocolName(selected)
 		address := selected.Endpoint()
-		switch selected.Protocol {
-		case store.Android:
-			protocol, address = "Android", selected.Address
-		case store.RustDesk:
-			protocol, address = "RustDesk", selected.Address
-		case "":
-			protocol = "RDP"
+		if selected.Protocol == store.Android || selected.Protocol == store.RustDesk {
+			address = selected.Address
 		}
+		m.libraryAddress = address
+		m.hide("copy-address", address == "" || m.host == nil || m.host.SetClipboardText == nil)
+		method := protocol
+		if selected.Protocol == store.Android {
+			method = m.tr("设备序列号")
+			if selected.Wireless {
+				method = m.tr("无线调试")
+			}
+		}
+		m.text("detail-method", method)
+		m.hide("hero-monitor", selected.Protocol == store.Android || selected.Protocol == store.SSH)
+		m.hide("hero-phone", selected.Protocol != store.Android)
+		m.hide("hero-shell", selected.Protocol != store.SSH)
+		state, open := m.libraryStates[selected.ID]
+		m.text("detail-state", m.libraryStatus(state))
+		m.class("detail-dot", dotClass(state))
+		action := "连接主机"
+		if open {
+			action = "打开会话"
+		}
+		m.text("connect-label", m.tr(action))
 		m.text("detail-name", selected.Name)
 		m.text("detail-protocol", protocol)
 		m.text("detail-address", address)
@@ -187,6 +215,13 @@ func (m *Mod) renderHostTree(groups map[string][]store.Host, selected store.Host
 	if activeGroup != "" {
 		selectedHostID = ""
 	}
+	numGroups := len(groups)
+	if _, ok := groups[""]; ok {
+		numGroups--
+	}
+	if numGroups > 0 {
+		m.treeHeading(list, "groups", m.tr("主机分组"), numGroups)
+	}
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		if name == "" {
 			continue
@@ -231,6 +266,9 @@ func (m *Mod) renderHostTree(groups map[string][]store.Host, selected store.Host
 		list.Append(branch)
 		m.groupRows[name] = branch
 	}
+	if numGroups > 0 && len(groups[""]) > 0 {
+		m.treeHeading(list, "ungrouped", m.tr("未分组"), len(groups[""]))
+	}
 	for _, h := range groups[""] {
 		m.appendHostRow(list, h, selectedHostID)
 	}
@@ -240,8 +278,18 @@ func (m *Mod) appendHostRow(list module.HTMLNode, h store.Host, selectedID strin
 	row := m.node("host-template").Clone()
 	row.SetAttribute("id", "host-"+h.ID)
 	setNode(row, "host-name", h.Name)
+	if state := m.libraryStates[h.ID]; state == rdpclient.StateConnected || state == rdpclient.StateConnecting {
+		dot, _ := row.FindByID("host-dot")
+		dot.SetAttribute("class", dotClass(state))
+		dot.SetHidden(false)
+	}
 	if h.Protocol == store.Android {
 		setThemedIcon(row, "host-device", "device-mobile")
+	} else if h.Protocol == store.SSH {
+		for _, id := range []string{"host-device", "host-device-dark"} {
+			icon, _ := row.FindByID(id)
+			icon.SetAttribute("src", "icons/terminal.svg")
+		}
 	}
 	button, _ := row.FindByID("host-connect")
 	button.SetAttribute("id", "connect:"+h.ID)
@@ -291,7 +339,7 @@ func (m *Mod) toggleHostGroup(name string) {
 	m.dirty = true
 }
 
-var badgeColors = []string{"#365fa4", "#8050a0", "#267467", "#995036", "#506e31", "#985070", "#416e87", "#775e2a"}
+var badgeColors = []string{"#315ccc", "#6550ad", "#4465aa", "#484db4", "#376292", "#80549a", "#53628c", "#574d9d"}
 
 func (m *Mod) nextBadgeColor() string {
 	available := make([]string, 0, len(badgeColors))
@@ -309,6 +357,9 @@ func (m *Mod) nextBadgeColor() string {
 func (m *Mod) renderTabs(hosts []store.Host) {
 	tabs := m.node("tab-list")
 	tabs.Clear()
+	sessions := m.node("session-list")
+	sessions.Clear()
+	hasSessions := false
 	for _, tab := range m.tabs {
 		if tab.detached != nil {
 			continue
@@ -342,5 +393,70 @@ func (m *Mod) renderTabs(hosts []store.Host) {
 		closeButton.SetAttribute("id", "close:"+h.ID)
 		closeButton.SetAttribute("aria-label", m.tr("关闭标签页")+" · "+h.Name)
 		tabs.Append(row)
+		if m.page == "hosts" {
+			m.appendSession(sessions, tab, h)
+			hasSessions = true
+		}
 	}
+	m.hide("sessions", !hasSessions)
+}
+
+func protocolName(h store.Host) string {
+	switch h.Protocol {
+	case store.Android:
+		return "Android"
+	case store.RustDesk:
+		return "RustDesk"
+	case "":
+		return "RDP"
+	default:
+		return strings.ToUpper(h.Protocol)
+	}
+}
+
+func (m *Mod) treeHeading(list module.HTMLNode, id, label string, count int) {
+	row := m.node("tree-heading-template").Clone()
+	row.SetAttribute("id", "heading-"+id)
+	setNode(row, "tree-label", label)
+	setNode(row, "tree-count", strconv.Itoa(count))
+	list.Append(row)
+}
+
+func dotClass(state rdpclient.State) string {
+	switch state {
+	case rdpclient.StateConnected:
+		return "status-dot live"
+	case rdpclient.StateConnecting:
+		return "status-dot pending"
+	default:
+		return "status-dot"
+	}
+}
+
+func (m *Mod) libraryStatus(state rdpclient.State) string {
+	if state == rdpclient.StateClosed {
+		return m.tr("已断开")
+	}
+	return m.statusText(rdpclient.Snapshot{State: state})
+}
+
+func (m *Mod) appendSession(list module.HTMLNode, tab *connectionTab, h store.Host) {
+	row := m.node("session-template").Clone()
+	row.SetAttribute("id", "session:"+h.ID)
+	state := m.libraryStates[tab.selected]
+	row.SetAttribute("title", h.Name+" · "+m.libraryStatus(state))
+	setNode(row, "session-name", h.Name)
+	setNode(row, "session-protocol", protocolName(h))
+	dot, _ := row.FindByID("session-dot")
+	dot.SetAttribute("class", dotClass(state))
+	preview, _ := row.FindByID("session-preview")
+	switch {
+	case tab.preview != "":
+		preview.SetAttribute("src", tab.preview)
+	case h.Protocol == store.SSH:
+		preview.SetAttribute("src", "icons/hero-shell.svg")
+	case h.Protocol == store.Android:
+		preview.SetAttribute("src", "icons/hero-phone.svg")
+	}
+	list.Append(row)
 }
