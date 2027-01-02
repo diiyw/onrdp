@@ -14,6 +14,9 @@ import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
+import java.io.DataInputStream;
+import java.nio.charset.StandardCharsets;
+
 // Invoked temporarily by the ADB shell. Return only geometry, never the
 // editor's contents, selection offsets, or an accessibility tree.
 public final class InputFocus {
@@ -40,22 +43,46 @@ public final class InputFocus {
         return field;
     }
 
-    private static Rect focus(UiAutomation ui, int displayId, Point size) {
+    private static AccessibilityNodeInfo editor(UiAutomation ui, int displayId) {
         AccessibilityNodeInfo node = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         if (node == null) return null;
-        try {
-            if (!node.refresh() || !node.isFocused() || !node.isEditable() || !node.isVisibleToUser()) return null;
-            if (Build.VERSION.SDK_INT >= 30) {
-                AccessibilityWindowInfo window = node.getWindow();
-                if (window == null) return null;
+        if (node.refresh() && node.isFocused() && node.isEditable() && node.isVisibleToUser()) {
+            if (Build.VERSION.SDK_INT < 30) return node;
+            AccessibilityWindowInfo window = node.getWindow();
+            if (window != null) {
                 int id = window.getDisplayId();
                 window.recycle();
-                if (id != displayId) return null;
+                if (id == displayId) return node;
             }
+        }
+        node.recycle();
+        return null;
+    }
+
+    private static Rect focus(UiAutomation ui, int displayId, Point size) {
+        AccessibilityNodeInfo node = editor(ui, displayId);
+        if (node == null) return null;
+        try {
             Rect field = new Rect();
             node.getBoundsInScreen(field);
             if (!field.intersect(0, 0, size.x, size.y)) return null;
             return caret(node, field);
+        } finally {
+            node.recycle();
+        }
+    }
+
+    // Only use an explicit insertion action. ACTION_SET_TEXT replaces the
+    // whole field and would require reading the user's existing text.
+    private static boolean commit(UiAutomation ui, int displayId, String text) {
+        AccessibilityNodeInfo node = editor(ui, displayId);
+        if (node == null) return false;
+        try {
+            int action = node.getExtras().getInt("onrdp.action.COMMIT_TEXT");
+            if (action == 0) return false;
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            return node.performAction(action, args);
         } finally {
             node.recycle();
         }
@@ -83,7 +110,21 @@ public final class InputFocus {
             // Allow Android to publish the focused window after registration.
             Thread.sleep(100);
             Point size = new Point();
-            while (System.in.read() != -1) {
+            System.out.println("ready");
+            System.out.flush();
+            DataInputStream in = new DataInputStream(System.in);
+            for (;;) {
+                int op = in.read();
+                if (op == 2) {
+                    int n = in.readInt();
+                    if (n <= 0 || n > (1 << 18)) break;
+                    byte[] bytes = new byte[n];
+                    in.readFully(bytes);
+                    System.out.println(commit(ui, id, new String(bytes, StandardCharsets.UTF_8)) ? "ok" : "unsupported");
+                    System.out.flush();
+                    continue;
+                }
+                if (op != 1) break;
                 display.getRealSize(size);
                 Rect rect = focus(ui, id, size);
                 if (rect == null) rect = new Rect();

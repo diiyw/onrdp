@@ -12,12 +12,22 @@ import (
 
 var wire = binary.BigEndian
 
+type controlMessage struct {
+	packet []byte
+	commit []byte
+}
+
 func (s *Session) writeControl(ctx context.Context, w net.Conn) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case packet := <-s.outgoing:
+		case msg := <-s.outgoing:
+			// Serialize commits with subsequent keystrokes, including Enter.
+			packet := msg.packet
+			if msg.commit != nil && s.commitText(ctx, msg.commit) {
+				continue
+			}
 			w.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if _, err := w.Write(packet); err != nil {
 				return
@@ -67,8 +77,12 @@ func (s *Session) TakeClipboard() (string, bool) {
 }
 
 func (s *Session) send(packet []byte, motion bool) {
+	s.enqueue(controlMessage{packet: packet}, motion)
+}
+
+func (s *Session) enqueue(msg controlMessage, motion bool) {
 	select {
-	case s.outgoing <- packet:
+	case s.outgoing <- msg:
 	default:
 		// Motion is expendable. A stalled channel must not leave a button
 		// held indefinitely or block the host UI on a socket write.
@@ -96,27 +110,35 @@ func (s *Session) Key(code, mods uint32, down bool) {
 	}
 }
 
-// TypeText sends a host text commit. Android's virtual key map cannot represent
-// CJK or emoji, so paste the whole commit (including any ASCII) in that case.
+// Android's virtual key map cannot represent CJK or emoji. Try the focused
+// editor's insertion action first, with scrcpy paste for older editors.
 func (s *Session) TypeText(text string) {
-	paste := strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
-	s.sendText(text, paste, paste)
+	s.sendText(text, typeText)
 }
 
 func (s *Session) Paste(text string) {
 	if s.clipboard {
-		s.sendText(text, true, true)
+		s.sendText(text, pasteText)
 	}
 }
 
 func (s *Session) SetClipboard(text string) {
 	if s.clipboard {
-		s.sendText(text, true, false)
+		s.sendText(text, syncClipboard)
 	}
 }
 
-func (s *Session) sendText(text string, clipboard, paste bool) {
-	if text != "" && (!clipboard || paste) {
+type textMode int
+
+const (
+	typeText textMode = iota
+	pasteText
+	syncClipboard
+)
+
+func (s *Session) sendText(text string, mode textMode) {
+	clipboard := mode != typeText || strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf })
+	if text != "" && (!clipboard || mode == pasteText) {
 		defer s.RequestInputFocus()
 	}
 	header, limit := 5, 300
@@ -132,13 +154,17 @@ func (s *Session) sendText(text string, clipboard, paste bool) {
 		packet[0] = 1
 		if clipboard {
 			packet[0] = 9
-			if paste {
+			if mode != syncClipboard {
 				packet[9] = 1
 			}
 		}
 		wire.PutUint32(packet[header-4:], uint32(n))
 		copy(packet[header:], text[:n])
-		s.send(packet, false)
+		msg := controlMessage{packet: packet}
+		if clipboard && mode == typeText {
+			msg.commit = packet[header:]
+		}
+		s.enqueue(msg, false)
 		text = text[n:]
 	}
 }

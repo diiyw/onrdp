@@ -265,7 +265,22 @@ func startAndroidDeviceFixture(t *testing.T) androidDeviceFixture {
 *'app_process / onrdp.InputFocus '*)
     size=$(printf '%s' "$*" | sed -n 's/^head -c \([0-9]*\) .*/\1/p')
     head -c "$size" >/dev/null || exit 1
-    while [ "$(head -c 1 | wc -c)" -eq 1 ]; do echo '900 900 450 0 451 900'; done ;;
+    echo ready
+    while true; do
+        case "$(head -c 1 | od -An -tu1 | tr -d ' ')" in
+        1) echo '900 900 450 0 451 900' ;;
+        2) set -- $(head -c 4 | od -An -tu1)
+           length=$(( (($1 * 256 + $2) * 256 + $3) * 256 + $4 ))
+           if [ -n "$MIRROR_TEST_COMMIT" ]; then
+               head -c "$length" >> "$MIRROR_TEST_COMMIT"
+               echo ok
+           else
+               head -c "$length" >/dev/null
+               echo unsupported
+           fi ;;
+        *) break ;;
+        esac
+    done ;;
 *'app_process / onrdp.AppInfo '*)
     cat > /dev/null
     echo '{"package":"example.app","label":"Example"}'
@@ -736,6 +751,8 @@ func TestAndroidRelayVideoModes(t *testing.T) {
 
 func TestRelayedAndroidAppTabs(t *testing.T) {
 	device := startAndroidDeviceFixture(t)
+	commits := filepath.Join(t.TempDir(), "commits")
+	t.Setenv("MIRROR_TEST_COMMIT", commits)
 	t.Setenv("MIRROR_TEST_OTHER_VISIBLE", "false")
 	c, m, runtime, world := mountRuntimeWorldSize(t, 640, 700)
 	state, frame := launcherFrames(t, runtime, world)
@@ -788,6 +805,22 @@ func TestRelayedAndroidAppTabs(t *testing.T) {
 	wait("focus on a static frame", func() bool {
 		return m.androidInputFocus() == image.Rect(1, 0, 2, 2)
 	})
+	// The relay host inserts Unicode directly. No paste packet may precede
+	// the next ASCII key, even when the client submits consecutive commits.
+	m.client.SendText("写一个")
+	m.client.SendText("文件🙂")
+	m.client.SendText("abc")
+	select {
+	case packet := <-device.keys:
+		if len(packet) < 5 || packet[0] != 1 || string(packet[5:]) != "abc" {
+			t.Fatalf("unexpected clipboard or key packet %x", packet)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("relay input stalled")
+	}
+	if data, err := os.ReadFile(commits); err != nil || string(data) != "写一个文件🙂" {
+		t.Fatalf("unexpected editor commits %q: %v", data, err)
+	}
 	clickDisplay := func(id int) {
 		t.Helper()
 		frame()

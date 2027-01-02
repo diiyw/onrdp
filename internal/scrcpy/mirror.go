@@ -21,7 +21,7 @@ type Session struct {
 	cancel         context.CancelFunc
 	finished       chan struct{}
 	wake           func()
-	outgoing       chan []byte
+	outgoing       chan controlMessage
 	clipboard      bool
 	mu             sync.Mutex
 	decoder        string
@@ -32,7 +32,7 @@ type Session struct {
 	width, height  int
 	clipText       string
 	clipPending    bool
-	focusRequests  chan struct{}
+	focusRequests  chan *textCommit
 	focus          image.Rectangle
 	focusEpoch     uint64
 }
@@ -41,7 +41,7 @@ func (t Tools) Start(target Target, clipboard bool, wake func()) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		cancel: cancel, finished: make(chan struct{}), wake: wake, clipboard: clipboard,
-		outgoing: make(chan []byte, 64), focusRequests: make(chan struct{}, 1),
+		outgoing: make(chan controlMessage, 64), focusRequests: make(chan *textCommit, 1),
 	}
 	go func() {
 		err := t.stream(ctx, target, s)

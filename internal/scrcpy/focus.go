@@ -23,7 +23,7 @@ func (s *Session) InputFocus() image.Rectangle {
 // or video stream on an app that doesn't expose its editor.
 func (s *Session) RequestInputFocus() {
 	select {
-	case s.focusRequests <- struct{}{}:
+	case s.focusRequests <- nil:
 	default:
 	}
 }
@@ -43,15 +43,44 @@ func (s *Session) resetFocusLocked() {
 	s.focusEpoch++
 }
 
+// A nil request only refreshes the caret. Text is sent over the helper's
+// stdin, never as a shell argument or as part of the focus response.
+type textCommit struct {
+	text   []byte
+	result chan bool
+}
+
+func (s *Session) commitText(ctx context.Context, text []byte) bool {
+	req := &textCommit{text: text, result: make(chan bool, 1)}
+	select {
+	case <-ctx.Done():
+		return true
+	case s.focusRequests <- req:
+	}
+	select {
+	case <-ctx.Done():
+		return true
+	case handled := <-req.result:
+		return handled
+	}
+}
+
 func (t Tools) watchInputFocus(ctx context.Context, target Target, s *Session) {
 	var retryAfter time.Time
 	for {
+		var req *textCommit
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.focusRequests:
+		case req = <-s.focusRequests:
 		}
-		if !time.Now().Before(retryAfter) && !t.queryInputFocus(ctx, target, s) {
+		if time.Now().Before(retryAfter) {
+			if req != nil {
+				req.result <- false
+			}
+			continue
+		}
+		if !t.queryInputFocus(ctx, target, s, req) {
 			// Some devices disallow shell automation or already have a
 			// UI test running. Keep the tap fallback and avoid a retry loop.
 			s.clearInputFocus()
@@ -62,7 +91,12 @@ func (t Tools) watchInputFocus(ctx context.Context, target Target, s *Session) {
 
 // Reuse one temporary shell process during a burst of input. Closing stdin
 // releases UiAutomation and removes the DEX even while the mirror stays open.
-func (t Tools) queryInputFocus(parent context.Context, target Target, s *Session) bool {
+func (t Tools) queryInputFocus(parent context.Context, target Target, s *Session, req *textCommit) bool {
+	defer func() {
+		if req != nil {
+			req.result <- false
+		}
+	}()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	const query = `dir=$(mktemp -d /data/local/tmp/onrdp-focus.XXXXXX) || exit 1
@@ -93,7 +127,31 @@ head -c %d > "$dex" && chmod 400 "$dex" && CLASSPATH="$dex" app_process / onrdp.
 		return false
 	}
 	lines := bufio.NewScanner(out)
+	// Wait for the shell to finish consuming the DEX before writing input.
+	if !lines.Scan() || lines.Text() != "ready" {
+		return false
+	}
+	timeout.Stop()
 	for {
+		if req != nil {
+			timeout.Reset(3 * time.Second)
+			packet := make([]byte, 5+len(req.text))
+			packet[0] = 2
+			wire.PutUint32(packet[1:], uint32(len(req.text)))
+			copy(packet[5:], req.text)
+			if _, err := in.Write(packet); err != nil {
+				return false
+			}
+			// Once sent, replay only on an explicit refusal. Losing the
+			// acknowledgement must not duplicate text in a different field.
+			ok := lines.Scan()
+			timeout.Stop()
+			req.result <- !ok || lines.Text() != "unsupported"
+			req = nil
+			if !ok {
+				return false
+			}
+		}
 		// Input and the query use separate ADB connections. Give the app
 		// time to apply a tap, text commit or selection change.
 		select {
@@ -125,7 +183,7 @@ head -c %d > "$dex" && chmod 400 "$dex" && CLASSPATH="$dex" app_process / onrdp.
 			return false
 		case <-time.After(8 * time.Second):
 			return true
-		case <-s.focusRequests:
+		case req = <-s.focusRequests:
 		}
 	}
 }
